@@ -103,3 +103,76 @@ class ModuleEndpointTests(APITestCase):
         orders = self.get_list('/api/orders/')
         self.assertCountEqual([order['id'] for order in orders], [str(order.pk) for order in self.orders])
         self.assertEqual(self.client.get('/api/eco-impact/logs/').status_code, 403)
+
+
+    def get_feed(self, **params):
+        response = self.client.get('/api/community/feed/', params)
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_community_feed_paginates_both_post_types_with_stable_order(self):
+        CommunityPost.objects.bulk_create([
+            CommunityPost(author=self.customer, title=f'Food Hack {index}')
+            for index in range(11)
+        ])
+        CommunityPost.objects.update(created_at=timezone.now())
+
+        first_page = self.get_feed()
+        second_page = self.get_feed(page=2)
+        posts = first_page['results'] + second_page['results']
+        expected_ids = list(
+            CommunityPost.objects.exclude(pk=self.unverified_review.pk)
+            .order_by('-pk').values_list('pk', flat=True)
+        )
+
+        self.assertEqual(first_page['count'], 13)
+        self.assertEqual(first_page['page_size'], 10)
+        self.assertEqual(first_page['total_pages'], 2)
+        self.assertEqual(len(first_page['results']), 10)
+        self.assertEqual(second_page['page'], 2)
+        self.assertEqual([post['id'] for post in posts], expected_ids)
+        self.assertEqual({post['post_type'] for post in posts}, {'food_hack', 'review'})
+
+    def test_community_search_matches_title_and_content_with_most_liked_sort(self):
+        content_match = CommunityPost.objects.create(
+            author=self.merchant, title='Sarapan', content='Panggang roti sampai renyah.',
+        )
+
+        feed = self.get_feed(post_type='food_hack', q='  ROTI  ', sort='likes')
+
+        self.assertEqual(
+            [post['id'] for post in feed['results']], [self.hack.pk, content_match.pk],
+        )
+
+    def test_community_can_sort_and_filter_verified_reviews_by_rating(self):
+        review = self.unverified_review
+        review.author = self.other_customer
+        review.rating = 2
+        review.save(update_fields=['author', 'rating'])
+
+        lowest = self.get_feed(post_type='review', sort='rating_lowest')
+        highest = self.get_feed(post_type='review', sort='rating_highest')
+        filtered = self.get_feed(post_type='review', rating='5')
+
+        self.assertEqual([post['id'] for post in lowest['results']], [review.pk, self.review.pk])
+        self.assertEqual([post['id'] for post in highest['results']], [self.review.pk, review.pk])
+        self.assertEqual([post['id'] for post in filtered['results']], [self.review.pk])
+
+    def test_community_private_filters_require_and_use_the_session_user(self):
+        mine_params = {'mine': '1'}
+        liked_params = {'post_type': 'food_hack', 'liked': '1'}
+        for params in (mine_params, liked_params):
+            with self.subTest(params=params):
+                denied = self.client.get('/api/community/feed/', params)
+                self.assertEqual(denied.status_code, 403)
+
+        self.client.force_login(self.other_customer)
+        self.assertEqual(self.get_feed(**mine_params)['results'], [])
+        self.assertEqual(
+            [post['id'] for post in self.get_feed(**liked_params)['results']], [self.hack.pk],
+        )
+
+        self.client.force_login(self.customer)
+        own_posts = self.get_feed(**mine_params)['results']
+        self.assertCountEqual([post['id'] for post in own_posts], [self.review.pk, self.hack.pk])
+        self.assertEqual(self.get_feed(**liked_params)['results'], [])

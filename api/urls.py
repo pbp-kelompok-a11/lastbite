@@ -2,7 +2,7 @@
 
 from django.urls import path
 
-from community.api import FoodHackList, VerifiedReviewList
+from community.api import CommunityFeed, FoodHackList, VerifiedReviewList
 from eco_impact.api import ImpactLogList
 from merchant_store.api import MerchantStoreList
 from order.api import OrderList
@@ -21,6 +21,7 @@ urlpatterns = [
     path("surprise-bags/", SurpriseBagList.as_view(), name="surprise-bags"),
     path("orders/", OrderList.as_view(), name="orders"),
     path("merchant-stores/", MerchantStoreList.as_view(), name="merchant-stores"),
+    path("community/feed/", CommunityFeed.as_view(), name="community-feed"),
     path("community/food-hacks/", FoodHackList.as_view(), name="food-hacks"),
     path("community/reviews/", VerifiedReviewList.as_view(), name="verified-reviews"),
     path("eco-impact/logs/", ImpactLogList.as_view(), name="impact-logs"),

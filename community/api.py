@@ -1,10 +1,16 @@
 from django.db.models import Count, F
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from order.models import Order
 
+from .feed import get_feed_page, read_feed_filters
 from .models import CommunityPost
 
 
@@ -51,3 +57,30 @@ class VerifiedReviewList(ListAPIView):
         .select_related('author', 'related_order__surprise_bag__merchant__merchant_store')
         .order_by('-created_at', '-pk')
     )
+
+
+@method_decorator(never_cache, name='dispatch')
+class CommunityFeed(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        filters = read_feed_filters(request.query_params)
+        if (filters['mine_only'] or filters['liked_only']) and not request.user.is_authenticated:
+            raise PermissionDenied('Masuk untuk menggunakan filter ini.')
+
+        page = get_feed_page(request.user, filters, request.query_params.get('page'))
+        results = []
+        for post in page:
+            if post.post_type == CommunityPost.PostType.FOOD_HACK:
+                data = FoodHackSerializer(post).data
+            else:
+                data = VerifiedReviewSerializer(post).data
+            results.append({'post_type': post.post_type, **data})
+
+        return Response({
+            'count': page.paginator.count,
+            'page': page.number,
+            'page_size': page.paginator.per_page,
+            'total_pages': page.paginator.num_pages,
+            'results': results,
+        })

@@ -35,6 +35,7 @@ def api_root(request, format=None):
                 "surprise_bags": reverse("api:surprise-bags", request=request, format=format),
                 "orders": reverse("api:orders", request=request, format=format),
                 "merchant_stores": reverse("api:merchant-stores", request=request, format=format),
+                "community_feed": reverse("api:community-feed", request=request, format=format),
                 "food_hacks": reverse("api:food-hacks", request=request, format=format),
                 "verified_reviews": reverse("api:verified-reviews", request=request, format=format),
                 "impact_logs": reverse("api:impact-logs", request=request, format=format),
