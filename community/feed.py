@@ -51,6 +51,10 @@ def get_visible_posts_with_counts(user):
     )
 
 
+def get_food_hacks_with_counts(user):
+    return get_visible_posts_with_counts(user).filter(post_type=CommunityPost.PostType.FOOD_HACK)
+
+
 def read_feed_filters(params):
     # Gunakan default jika filter dari URL tidak valid.
     post_type = params.get('post_type', 'all')

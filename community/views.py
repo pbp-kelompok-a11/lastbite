@@ -12,9 +12,10 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.cache import never_cache
 
-from .feed import get_feed_page, get_visible_posts_with_counts, read_feed_filters
+from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
+from .permissions import can_manage_food_hack, can_use_food_hacks
 from accounts.permissions import is_customer, is_merchant
 from order.models import Order
 
@@ -31,14 +32,6 @@ def get_feed_query(request):
     if request.method == 'POST':
         return request.POST.get('feed', '')
     return request.GET.get('feed', '')
-
-
-def can_use_food_hacks(user):
-    return is_customer(user) or is_merchant(user)
-
-
-def get_food_hacks_with_counts(user):
-    return get_visible_posts_with_counts(user).filter(post_type=CommunityPost.PostType.FOOD_HACK)
 
 
 # Feed
@@ -225,7 +218,7 @@ def render_post_detail(request, post, form=None, editing_comment=None, replying_
     return render(request, template, {
         'post': post,
         'back_url': back_url,
-        'can_manage_post': request.user == post.author and can_use_food_hacks(request.user),
+        'can_manage_post': can_manage_food_hack(request.user, post),
         'can_upvote': can_use_food_hacks(request.user),
         'can_comment': can_use_food_hacks(request.user),
         'comments': comments,

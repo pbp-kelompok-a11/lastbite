@@ -1,7 +1,7 @@
 from django.db.models import Count, F
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
-from rest_framework import serializers
+from rest_framework import serializers, status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import AllowAny
@@ -10,8 +10,9 @@ from rest_framework.views import APIView
 
 from order.models import Order
 
-from .feed import get_feed_page, read_feed_filters
+from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .models import CommunityPost
+from .permissions import can_manage_food_hack
 
 
 class FoodHackSerializer(serializers.ModelSerializer):
@@ -21,6 +22,19 @@ class FoodHackSerializer(serializers.ModelSerializer):
     class Meta:
         model = CommunityPost
         fields = ('id', 'title', 'content', 'author', 'upvote_count', 'created_at')
+
+
+class FoodHackDetailSerializer(FoodHackSerializer):
+    author_id = serializers.IntegerField(read_only=True)
+    comment_count = serializers.IntegerField(read_only=True)
+    has_upvoted = serializers.BooleanField(read_only=True)
+    can_edit = serializers.SerializerMethodField()
+
+    class Meta(FoodHackSerializer.Meta):
+        fields = FoodHackSerializer.Meta.fields + ('author_id', 'comment_count', 'has_upvoted', 'can_edit')
+
+    def get_can_edit(self, post):
+        return can_manage_food_hack(self.context['request'].user, post)
 
 
 class VerifiedReviewSerializer(serializers.ModelSerializer):
@@ -84,3 +98,18 @@ class CommunityFeed(APIView):
             'total_pages': page.paginator.num_pages,
             'results': results,
         })
+
+
+@method_decorator(never_cache, name='dispatch')
+class FoodHackDetail(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, pk):
+        post = get_food_hacks_with_counts(request.user).filter(pk=pk).first()
+        if post is None:
+            # Kode ini dipakai Flutter untuk membedakan 404 dari kegagalan jaringan.
+            return Response(
+                {'code': 'food_hack_not_found', 'detail': 'Food Hack tidak ditemukan.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(FoodHackDetailSerializer(post, context={'request': request}).data)

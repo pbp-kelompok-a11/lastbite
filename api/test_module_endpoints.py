@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from accounts.models import UserProfile
-from community.models import CommunityPost
+from community.models import CommunityComment, CommunityPost
 from eco_impact.models import ImpactLog
 from merchant_store.models import MerchantStore
 from order.models import Order
@@ -176,3 +176,42 @@ class ModuleEndpointTests(APITestCase):
         own_posts = self.get_feed(**mine_params)['results']
         self.assertCountEqual([post['id'] for post in own_posts], [self.review.pk, self.hack.pk])
         self.assertEqual(self.get_feed(**liked_params)['results'], [])
+
+
+    def test_food_hack_detail_returns_counts_and_flags_for_each_viewer(self):
+        CommunityComment.objects.create(post=self.hack, author=self.other_customer, content='Enak!')
+        self.hack.upvotes.add(self.merchant)
+        merchant_hack = CommunityPost.objects.create(author=self.merchant, title='Tips toko')
+        path = f'/api/community/food-hacks/{self.hack.pk}/'
+
+        for user, can_edit, has_upvoted in (
+            (None, False, False),
+            (self.customer, True, False),
+            (self.other_customer, False, True),
+            (self.merchant, False, True),
+        ):
+            with self.subTest(user=user):
+                if user:
+                    self.client.force_login(user)
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual(data['id'], self.hack.pk)
+                self.assertEqual(data['author_id'], self.customer.pk)
+                self.assertEqual(data['upvote_count'], 2)
+                self.assertEqual(data['comment_count'], 1)
+                self.assertIs(data['can_edit'], can_edit)
+                self.assertIs(data['has_upvoted'], has_upvoted)
+
+        response = self.client.get(f'/api/community/food-hacks/{merchant_hack.pk}/')
+        self.assertIs(response.json()['can_edit'], True)
+
+    def test_food_hack_detail_returns_json_404_for_deleted_post_or_review(self):
+        deleted_id = self.hack.pk
+        self.hack.delete()
+
+        for post_id in (deleted_id, self.review.pk):
+            with self.subTest(post_id=post_id):
+                response = self.client.get(f'/api/community/food-hacks/{post_id}/')
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()['code'], 'food_hack_not_found')
