@@ -16,6 +16,7 @@ from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_use_food_hacks
+from .reactions import toggle_food_hack_upvote
 from accounts.permissions import is_customer, is_merchant
 from order.models import Order
 
@@ -338,20 +339,10 @@ def toggle_upvote(request, pk):
         return JsonResponse({'error': 'Silakan login untuk memberi like.', 'login_url': login_url}, status=401)
     if not can_use_food_hacks(request.user):
         return JsonResponse({'error': 'Hanya Customer dan Merchant yang dapat memberi like.'}, status=403)
-    with transaction.atomic():
-        post = get_object_or_404(
-            CommunityPost.objects.select_for_update(),
-            pk=pk, post_type=CommunityPost.PostType.FOOD_HACK,
-        )
-        has_upvoted = post.upvotes.filter(pk=request.user.pk).exists()
-        if has_upvoted:
-            post.upvotes.remove(request.user)
-        else:
-            post.upvotes.add(request.user)
-        count = post.upvotes.count()
+    result = toggle_food_hack_upvote(pk, request.user)
     if not is_ajax_request(request):
         return redirect('community:post_detail', pk=pk)
-    return JsonResponse({'post_id': pk, 'has_upvoted': not has_upvoted, 'upvote_count': count})
+    return JsonResponse(result)
 
 
 # Food Hack: tambah, edit, hapus

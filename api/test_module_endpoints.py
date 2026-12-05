@@ -327,3 +327,46 @@ class ModuleEndpointTests(APITestCase):
             self.assertEqual(response.status_code, 404)
             self.assertEqual(response.json()['code'], 'food_hack_not_found')
         self.assertTrue(CommunityPost.objects.filter(pk=self.review.pk).exists())
+
+    def test_food_hack_upvote_syncs_api_feed_detail_and_web(self):
+        path = f'/api/community/food-hacks/{self.hack.pk}/upvote/'
+        detail_path = reverse('api:food-hack-detail', args=[self.hack.pk])
+        web_path = reverse('community:post_upvote', args=[self.hack.pk])
+
+        guest = self.client.get(detail_path).json()
+        self.assertFalse(guest['can_upvote'])
+        self.assertEqual(self.client.post(path, {}, format='json').status_code, 403)
+
+        for viewer in (self.customer, self.merchant):
+            with self.subTest(viewer=viewer):
+                self.client.force_login(viewer)
+                response = self.client.post(path, {}, format='json')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {
+                    'post_id': self.hack.pk, 'has_upvoted': True, 'upvote_count': 2,
+                })
+                detail = self.client.get(detail_path).json()
+                self.assertTrue(detail['can_upvote'])
+                self.assertTrue(detail['has_upvoted'])
+                feed = self.get_feed(post_type='food_hack', liked='1')['results']
+                self.assertEqual(len(feed), 1)
+                self.assertEqual(feed[0]['id'], self.hack.pk)
+                self.assertEqual(feed[0]['upvote_count'], 2)
+                self.assertTrue(feed[0]['has_upvoted'])
+
+                web = self.client.post(web_path, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+                self.assertEqual(web.json(), {
+                    'post_id': self.hack.pk, 'has_upvoted': False, 'upvote_count': 1,
+                })
+                self.assertFalse(self.client.get(detail_path).json()['has_upvoted'])
+                self.assertEqual(self.get_feed(post_type='food_hack', liked='1')['results'], [])
+
+    def test_food_hack_upvote_rejects_unsupported_roles_and_review_ids(self):
+        user_without_role = get_user_model().objects.create_user(username='no-upvote-role')
+        self.client.force_login(user_without_role)
+        path = f'/api/community/food-hacks/{self.hack.pk}/upvote/'
+        self.assertEqual(self.client.post(path, {}, format='json').status_code, 403)
+        self.client.force_login(self.customer)
+        review_path = f'/api/community/food-hacks/{self.review.pk}/upvote/'
+        self.assertEqual(self.client.post(review_path, {}, format='json').status_code, 404)
+        self.assertFalse(self.review.upvotes.exists())

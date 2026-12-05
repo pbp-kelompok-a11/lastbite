@@ -2,6 +2,7 @@ from collections.abc import Mapping
 
 from django.db import transaction
 from django.db.models import Count, F
+from django.http import Http404
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import serializers, status
@@ -17,6 +18,7 @@ from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import FoodHackForm
 from .models import CommunityPost
 from .permissions import can_manage_food_hack, can_use_food_hacks
+from .reactions import toggle_food_hack_upvote
 
 
 class FoodHackNotFound(NotFound):
@@ -71,12 +73,17 @@ class FoodHackDetailSerializer(FoodHackSerializer):
     comment_count = serializers.IntegerField(read_only=True)
     has_upvoted = serializers.BooleanField(read_only=True)
     can_edit = serializers.SerializerMethodField()
+    can_upvote = serializers.SerializerMethodField()
 
     class Meta(FoodHackSerializer.Meta):
-        fields = FoodHackSerializer.Meta.fields + ('author_id', 'comment_count', 'has_upvoted', 'can_edit')
+        fields = FoodHackSerializer.Meta.fields + ('author_id', 'comment_count', 'has_upvoted', 'can_edit', 'can_upvote')
 
     def get_can_edit(self, post):
         return can_manage_food_hack(self.context['request'].user, post)
+
+
+    def get_can_upvote(self, post):
+        return can_use_food_hacks(self.context['request'].user)
 
 
 class VerifiedReviewSerializer(serializers.ModelSerializer):
@@ -137,7 +144,7 @@ class CommunityFeed(APIView):
         results = []
         for post in page:
             if post.post_type == CommunityPost.PostType.FOOD_HACK:
-                data = FoodHackSerializer(post).data
+                data = {**FoodHackSerializer(post).data, 'has_upvoted': post.has_upvoted}
             else:
                 data = VerifiedReviewSerializer(post).data
             results.append({'post_type': post.post_type, **data})
@@ -181,3 +188,15 @@ class FoodHackDelete(APIView):
         post.delete()
         # CookieRequest decodes the response body as JSON.
         return Response({'id': pk})
+
+
+class FoodHackUpvote(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not can_use_food_hacks(request.user):
+            raise PermissionDenied('Hanya Customer dan Merchant yang dapat memberi apresiasi.')
+        try:
+            return Response(toggle_food_hack_upvote(pk, request.user))
+        except Http404 as error:
+            raise FoodHackNotFound() from error
