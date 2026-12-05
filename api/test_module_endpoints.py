@@ -438,3 +438,65 @@ class ModuleEndpointTests(APITestCase):
         self.assertEqual(detail['comment_count'], 2)
         feed = self.get_feed(post_type='food_hack')['results']
         self.assertEqual(feed[0]['comment_count'], 2)
+
+    def test_food_hack_comment_edit_validates_owner_post_and_content(self):
+        root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Induk')
+        reply = CommunityComment.objects.create(
+            post=self.hack, author=self.merchant, content='Balasan', parent=root,
+        )
+        edit = reverse('api:food-hack-comment-edit', args=[self.hack.pk, reply.pk])
+        data = {'content': '  Balasan baru  '}
+        self.assertEqual(self.client.post(edit, data, format='json').status_code, 403)
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.post(edit, data, format='json').status_code, 403)
+
+        self.client.force_login(self.merchant)
+        other_post = CommunityPost.objects.create(author=self.merchant, title='Food Hack lain')
+        wrong_path = reverse('api:food-hack-comment-edit', args=[other_post.pk, reply.pk])
+        self.assertEqual(self.client.post(wrong_path, data, format='json').status_code, 404)
+        for content in ('   ', 'x' * 2001):
+            response = self.client.post(edit, {'content': content}, format='json')
+            self.assertEqual(response.status_code, 400)
+            self.assertTrue(response.json()['content'])
+        reply.refresh_from_db()
+        self.assertEqual(reply.content, 'Balasan')
+
+        response = self.client.post(edit, {
+            **data, 'author': self.customer.pk, 'parent_id': None, 'post': other_post.pk,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'id': reply.pk, 'comment_count': 2})
+        reply.refresh_from_db()
+        self.assertEqual(reply.content, 'Balasan baru')
+        self.assertEqual(reply.parent_id, root.pk)
+        self.assertEqual(reply.post_id, self.hack.pk)
+        self.assertEqual(reply.author, self.merchant)
+        web = self.client.get(reverse('community:post_detail', args=[self.hack.pk]))
+        self.assertContains(web, 'Balasan baru')
+
+    def test_food_hack_comment_delete_preserves_replies_and_updates_count(self):
+        root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Komentar induk')
+        reply = CommunityComment.objects.create(
+            post=self.hack, author=self.merchant, content='Balasan yang tetap ada', parent=root,
+        )
+        delete = reverse('api:food-hack-comment-delete', args=[self.hack.pk, root.pk])
+        self.client.force_login(self.merchant)
+        self.assertEqual(self.client.post(delete, {}, format='json').status_code, 403)
+        self.assertTrue(self.hack.comments.filter(pk=root.pk).exists())
+
+        self.client.force_login(self.customer)
+        response = self.client.post(delete, {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'id': root.pk, 'comment_count': 1})
+        reply.refresh_from_db()
+        self.assertIsNone(reply.parent_id)
+        missing = self.client.post(delete, {}, format='json')
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()['code'], 'food_hack_comment_not_found')
+        listing = self.client.get(reverse('api:food-hack-comments', args=[self.hack.pk])).json()
+        self.assertEqual([item['id'] for item in listing['results']], [reply.pk])
+        self.assertIsNone(listing['results'][0]['parent_author'])
+        web = self.client.get(reverse('community:post_detail', args=[self.hack.pk]))
+        self.assertContains(web, reply.content)
+        self.assertNotContains(web, root.content)
+        self.assertEqual(self.get_feed(post_type='food_hack')['results'][0]['comment_count'], 1)

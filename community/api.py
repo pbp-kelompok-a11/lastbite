@@ -206,6 +206,42 @@ class FoodHackUpvote(APIView):
             raise FoodHackNotFound() from error
 
 
+class FoodHackCommentNotFound(NotFound):
+    default_detail = {
+        'code': 'food_hack_comment_not_found',
+        'detail': 'Komentar tidak ditemukan.',
+    }
+
+
+def _get_food_hack_for_comments(pk, *, for_update=False):
+    posts = CommunityPost.objects.filter(pk=pk, post_type=CommunityPost.PostType.FOOD_HACK)
+    if for_update:
+        posts = posts.select_for_update()
+    post = posts.first()
+    if post is None:
+        raise FoodHackNotFound()
+    return post
+
+
+def _save_comment(data, comment):
+    if not isinstance(data, Mapping) or not isinstance(data.get('content', ''), str):
+        raise ValidationError({'content': ['Isi komentar harus berupa teks.']})
+    form = CommunityCommentForm(data, instance=comment)
+    if not form.is_valid():
+        raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+    return form.save()
+
+
+def _locked_owned_comment(user, post, comment_pk):
+    # Post dikunci lebih dahulu agar jumlah komentar dihitung setelah mutasi.
+    comment = post.comments.select_for_update().filter(pk=comment_pk).first()
+    if comment is None:
+        raise FoodHackCommentNotFound()
+    if comment.author_id != user.pk or not can_use_food_hacks(user):
+        raise PermissionDenied('Hanya penulis yang dapat mengelola komentar ini.')
+    return comment
+
+
 class FoodHackCommentSerializer(serializers.ModelSerializer):
     author = serializers.CharField(source='author.get_username', read_only=True)
     parent_id = serializers.IntegerField(read_only=True)
@@ -226,17 +262,8 @@ class FoodHackCommentSerializer(serializers.ModelSerializer):
 class FoodHackComments(APIView):
     permission_classes = [AllowAny]
 
-    def _get_post(self, pk, *, for_update=False):
-        posts = CommunityPost.objects.filter(pk=pk, post_type=CommunityPost.PostType.FOOD_HACK)
-        if for_update:
-            posts = posts.select_for_update()
-        post = posts.first()
-        if post is None:
-            raise FoodHackNotFound()
-        return post
-
     def get(self, request, pk):
-        post = self._get_post(pk)
+        post = _get_food_hack_for_comments(pk)
         comments = post.comments.select_related('author', 'parent__author').order_by('created_at', 'pk')
         can_comment = can_use_food_hacks(request.user)
         serializer = FoodHackCommentSerializer(
@@ -249,19 +276,35 @@ class FoodHackComments(APIView):
     def post(self, request, pk):
         if not can_use_food_hacks(request.user):
             raise PermissionDenied('Hanya Customer dan Merchant yang dapat berkomentar.')
-        post = self._get_post(pk, for_update=True)
+        post = _get_food_hack_for_comments(pk, for_update=True)
         data = request.data
-        if not isinstance(data, Mapping) or not isinstance(data.get('content', ''), str):
-            raise ValidationError({'content': ['Isi komentar harus berupa teks.']})
-        if data.get('parent_id') is not None:
+        if isinstance(data, Mapping) and data.get('parent_id') is not None:
             raise ValidationError({'parent_id': ['Endpoint ini hanya menerima komentar utama.']})
 
-        comment = CommunityComment(post=post, author=request.user)
-        form = CommunityCommentForm(data, instance=comment)
-        if not form.is_valid():
-            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
-        comment = form.save()
+        comment = _save_comment(data, CommunityComment(post=post, author=request.user))
         return Response(
             {'id': comment.pk, 'comment_count': post.comments.count()},
             status=status.HTTP_201_CREATED,
         )
+
+
+class FoodHackCommentEdit(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, pk, comment_pk):
+        post = _get_food_hack_for_comments(pk, for_update=True)
+        comment = _locked_owned_comment(request.user, post, comment_pk)
+        _save_comment(request.data, comment)
+        return Response({'id': comment_pk, 'comment_count': post.comments.count()})
+
+
+class FoodHackCommentDelete(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, pk, comment_pk):
+        post = _get_food_hack_for_comments(pk, for_update=True)
+        comment = _locked_owned_comment(request.user, post, comment_pk)
+        comment.delete()
+        return Response({'id': comment_pk, 'comment_count': post.comments.count()})
