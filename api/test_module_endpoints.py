@@ -264,3 +264,66 @@ class ModuleEndpointTests(APITestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertTrue(response.json()[field])
         self.assertEqual(CommunityPost.objects.count(), count)
+
+    def test_food_hack_edit_validates_owner_and_updates_the_shared_post(self):
+        path = f'/api/community/food-hacks/{self.hack.pk}/edit/'
+        payload = {'title': '  Simpan roti lebih lama  ', 'content': '  Bekukan roti.  '}
+        for viewer in (None, self.other_customer, self.merchant):
+            with self.subTest(viewer=viewer):
+                if viewer is not None:
+                    self.client.force_login(viewer)
+                response = self.client.post(path, payload, format='json')
+                self.assertEqual(response.status_code, 403)
+        self.hack.refresh_from_db()
+        self.assertEqual(self.hack.title, 'Simpan roti')
+
+        self.client.force_login(self.customer)
+        for invalid, field in (
+            ({**payload, 'title': 'x' * 256}, 'title'),
+            ({**payload, 'content': '   '}, 'content'),
+        ):
+            response = self.client.post(path, invalid, format='json')
+            self.assertEqual(response.status_code, 400)
+            self.assertTrue(response.json()[field])
+        response = self.client.post(path, {
+            **payload, 'author': self.other_customer.pk, 'post_type': 'review',
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'id': self.hack.pk})
+        self.hack.refresh_from_db()
+        self.assertEqual(self.hack.title, 'Simpan roti lebih lama')
+        self.assertEqual(self.hack.content, 'Bekukan roti.')
+        self.assertEqual(self.hack.author, self.customer)
+        self.assertEqual(self.hack.post_type, CommunityPost.PostType.FOOD_HACK)
+        web_detail = self.client.get(reverse('community:post_detail', args=[self.hack.pk]))
+        self.assertContains(web_detail, self.hack.title)
+
+    def test_food_hack_delete_requires_owner_and_removes_post_from_feed_and_web(self):
+        post = CommunityPost.objects.create(author=self.merchant, title='Tips dari toko')
+        path = f'/api/community/food-hacks/{post.pk}/delete/'
+        self.assertEqual(self.client.post(path, {}, format='json').status_code, 403)
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.post(path, {}, format='json').status_code, 403)
+        self.assertTrue(CommunityPost.objects.filter(pk=post.pk).exists())
+
+        self.client.force_login(self.merchant)
+        self.assertEqual(self.client.get(path).status_code, 405)
+        response = self.client.post(path, {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'id': post.pk})
+        self.assertNotIn(post.pk, [item['id'] for item in self.get_feed()['results']])
+        self.assertEqual(self.client.get(reverse('community:post_detail', args=[post.pk])).status_code, 404)
+        repeated = self.client.post(path, {}, format='json')
+        self.assertEqual(repeated.status_code, 404)
+        self.assertEqual(repeated.json()['code'], 'food_hack_not_found')
+
+    def test_food_hack_mutations_do_not_accept_review_ids(self):
+        self.client.force_login(self.customer)
+        for action in ('edit', 'delete'):
+            response = self.client.post(
+                f'/api/community/food-hacks/{self.review.pk}/{action}/',
+                {'title': 'Ubah ulasan', 'content': 'Isi'}, format='json',
+            )
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json()['code'], 'food_hack_not_found')
+        self.assertTrue(CommunityPost.objects.filter(pk=self.review.pk).exists())

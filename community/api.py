@@ -1,12 +1,13 @@
 from collections.abc import Mapping
 
+from django.db import transaction
 from django.db.models import Count, F
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import serializers, status
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -16,6 +17,44 @@ from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import FoodHackForm
 from .models import CommunityPost
 from .permissions import can_manage_food_hack, can_use_food_hacks
+
+
+class FoodHackNotFound(NotFound):
+    default_detail = {
+        'code': 'food_hack_not_found',
+        'detail': 'Food Hack tidak ditemukan.',
+    }
+
+
+def _save_food_hack(data, post):
+    if not isinstance(data, Mapping):
+        raise ValidationError({'detail': 'Kirim judul dan isi Food Hack.'})
+    field_labels = {'title': 'Judul', 'content': 'Isi Food Hack'}
+    invalid_types = {
+        field: [f'{label} harus berupa teks.']
+        for field, label in field_labels.items()
+        if field in data and not isinstance(data[field], str)
+    }
+    if invalid_types:
+        raise ValidationError(invalid_types)
+    # Gunakan validasi yang sama dengan form web untuk pembuatan dan edit.
+    form = FoodHackForm(data, instance=post)
+    if not form.is_valid():
+        raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+    return form.save()
+
+
+def _locked_owned_food_hack(user, pk):
+    # Panggil di dalam transaksi agar edit dan hapus pada posting yang sama
+    # tidak menimpa perubahan yang belum selesai.
+    post = CommunityPost.objects.select_for_update().filter(
+        pk=pk, post_type=CommunityPost.PostType.FOOD_HACK,
+    ).first()
+    if post is None:
+        raise FoodHackNotFound()
+    if not can_manage_food_hack(user, post):
+        raise PermissionDenied('Hanya pemilik yang dapat mengelola Food Hack ini.')
+    return post
 
 
 class FoodHackSerializer(serializers.ModelSerializer):
@@ -66,26 +105,8 @@ class FoodHackList(ListAPIView):
         if not can_use_food_hacks(request.user):
             raise PermissionDenied('Hanya Customer dan Merchant yang dapat membuat Food Hack.')
 
-        data = request.data
-        if not isinstance(data, Mapping):
-            raise ValidationError({'detail': 'Kirim judul dan isi Food Hack.'})
-        field_labels = {'title': 'Judul', 'content': 'Isi Food Hack'}
-        invalid_types = {
-            field: [f'{label} harus berupa teks.']
-            for field, label in field_labels.items()
-            if field in data and not isinstance(data[field], str)
-        }
-        if invalid_types:
-            raise ValidationError(invalid_types)
-
-        # Gunakan validasi yang sama dengan form web. Identitas dan jenis post
-        # diambil dari sesi dan endpoint ini.
         post = CommunityPost(author=request.user, post_type=CommunityPost.PostType.FOOD_HACK)
-        form = FoodHackForm(data, instance=post)
-        if not form.is_valid():
-            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
-
-        post = form.save()
+        post = _save_food_hack(request.data, post)
         return Response({'id': post.pk}, status=status.HTTP_201_CREATED)
 
 
@@ -137,9 +158,26 @@ class FoodHackDetail(APIView):
     def get(self, request, pk):
         post = get_food_hacks_with_counts(request.user).filter(pk=pk).first()
         if post is None:
-            # Kode ini dipakai Flutter untuk membedakan 404 dari kegagalan jaringan.
-            return Response(
-                {'code': 'food_hack_not_found', 'detail': 'Food Hack tidak ditemukan.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+            raise FoodHackNotFound()
         return Response(FoodHackDetailSerializer(post, context={'request': request}).data)
+
+
+class FoodHackEdit(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        post = _locked_owned_food_hack(request.user, pk)
+        _save_food_hack(request.data, post)
+        return Response({'id': pk})
+
+
+class FoodHackDelete(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        post = _locked_owned_food_hack(request.user, pk)
+        post.delete()
+        # CookieRequest decodes the response body as JSON.
+        return Response({'id': pk})
