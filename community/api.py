@@ -1,8 +1,10 @@
+from collections.abc import Mapping
+
 from django.db.models import Count, F
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import serializers, status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -11,8 +13,9 @@ from rest_framework.views import APIView
 from order.models import Order
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
+from .forms import FoodHackForm
 from .models import CommunityPost
-from .permissions import can_manage_food_hack
+from .permissions import can_manage_food_hack, can_use_food_hacks
 
 
 class FoodHackSerializer(serializers.ModelSerializer):
@@ -57,6 +60,33 @@ class FoodHackList(ListAPIView):
         .annotate(upvote_count=Count('upvotes'))
         .order_by('-created_at', '-pk')
     )
+
+
+    def post(self, request):
+        if not can_use_food_hacks(request.user):
+            raise PermissionDenied('Hanya Customer dan Merchant yang dapat membuat Food Hack.')
+
+        data = request.data
+        if not isinstance(data, Mapping):
+            raise ValidationError({'detail': 'Kirim judul dan isi Food Hack.'})
+        field_labels = {'title': 'Judul', 'content': 'Isi Food Hack'}
+        invalid_types = {
+            field: [f'{label} harus berupa teks.']
+            for field, label in field_labels.items()
+            if field in data and not isinstance(data[field], str)
+        }
+        if invalid_types:
+            raise ValidationError(invalid_types)
+
+        # Gunakan validasi yang sama dengan form web. Identitas dan jenis post
+        # diambil dari sesi dan endpoint ini.
+        post = CommunityPost(author=request.user, post_type=CommunityPost.PostType.FOOD_HACK)
+        form = FoodHackForm(data, instance=post)
+        if not form.is_valid():
+            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+
+        post = form.save()
+        return Response({'id': post.pk}, status=status.HTTP_201_CREATED)
 
 
 class VerifiedReviewList(ListAPIView):

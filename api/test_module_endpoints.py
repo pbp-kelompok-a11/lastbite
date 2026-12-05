@@ -2,6 +2,7 @@ import uuid
 from datetime import time
 
 from django.contrib.auth import get_user_model
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -215,3 +216,51 @@ class ModuleEndpointTests(APITestCase):
                 response = self.client.get(f'/api/community/food-hacks/{post_id}/')
                 self.assertEqual(response.status_code, 404)
                 self.assertEqual(response.json()['code'], 'food_hack_not_found')
+
+    def test_food_hack_create_requires_customer_or_merchant(self):
+        path = '/api/community/food-hacks/'
+        payload = {'title': 'Simpan roti', 'content': 'Masukkan ke wadah tertutup.'}
+        self.assertEqual(self.client.post(path, payload, format='json').status_code, 403)
+
+        user_without_role = get_user_model().objects.create_user(username='no-role')
+        self.client.force_login(user_without_role)
+        self.assertEqual(self.client.post(path, payload, format='json').status_code, 403)
+
+    def test_food_hack_create_uses_session_author_and_appears_in_web_and_api(self):
+        path = '/api/community/food-hacks/'
+        for viewer in (self.customer, self.merchant):
+            with self.subTest(viewer=viewer):
+                self.client.force_login(viewer)
+                response = self.client.post(path, {
+                    'title': f'  Tips dari {viewer.username}  ',
+                    'content': '  Masukkan roti ke wadah tertutup.  ',
+                    'author': self.other_customer.pk,
+                    'post_type': 'review',
+                }, format='json')
+                self.assertEqual(response.status_code, 201, response.data)
+
+                post = CommunityPost.objects.get(pk=response.json()['id'])
+                self.assertEqual(post.author, viewer)
+                self.assertEqual(post.post_type, CommunityPost.PostType.FOOD_HACK)
+                self.assertEqual(post.title, f'Tips dari {viewer.username}')
+                self.assertEqual(post.content, 'Masukkan roti ke wadah tertutup.')
+                self.assertIn(post.pk, [item['id'] for item in self.get_feed()['results']])
+                web_detail = self.client.get(reverse('community:post_detail', args=[post.pk]))
+                self.assertContains(web_detail, post.title)
+
+    def test_food_hack_create_returns_validation_errors_without_saving(self):
+        path = '/api/community/food-hacks/'
+        self.client.force_login(self.customer)
+        count = CommunityPost.objects.count()
+        for payload, field in (
+            ({'title': '   ', 'content': 'Valid'}, 'title'),
+            ({'title': 'x' * 256, 'content': 'Valid'}, 'title'),
+            ({'title': 'Valid', 'content': '   '}, 'content'),
+            ({'title': 'Valid'}, 'content'),
+            ({'title': ['Invalid'], 'content': 'Valid'}, 'title'),
+        ):
+            with self.subTest(field=field, payload=payload):
+                response = self.client.post(path, payload, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.json()[field])
+        self.assertEqual(CommunityPost.objects.count(), count)
