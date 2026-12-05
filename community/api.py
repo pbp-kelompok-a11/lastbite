@@ -15,8 +15,8 @@ from rest_framework.views import APIView
 from order.models import Order
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
-from .forms import FoodHackForm
-from .models import CommunityPost
+from .forms import CommunityCommentForm, FoodHackForm
+from .models import CommunityComment, CommunityPost
 from .permissions import can_manage_food_hack, can_use_food_hacks
 from .reactions import toggle_food_hack_upvote
 
@@ -144,7 +144,11 @@ class CommunityFeed(APIView):
         results = []
         for post in page:
             if post.post_type == CommunityPost.PostType.FOOD_HACK:
-                data = {**FoodHackSerializer(post).data, 'has_upvoted': post.has_upvoted}
+                data = {
+                    **FoodHackSerializer(post).data,
+                    'has_upvoted': post.has_upvoted,
+                    'comment_count': post.comment_count,
+                }
             else:
                 data = VerifiedReviewSerializer(post).data
             results.append({'post_type': post.post_type, **data})
@@ -200,3 +204,64 @@ class FoodHackUpvote(APIView):
             return Response(toggle_food_hack_upvote(pk, request.user))
         except Http404 as error:
             raise FoodHackNotFound() from error
+
+
+class FoodHackCommentSerializer(serializers.ModelSerializer):
+    author = serializers.CharField(source='author.get_username', read_only=True)
+    parent_id = serializers.IntegerField(read_only=True)
+    parent_author = serializers.CharField(
+        source='parent.author.get_username', allow_null=True, read_only=True,
+    )
+    can_edit = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CommunityComment
+        fields = ('id', 'author', 'content', 'created_at', 'parent_id', 'parent_author', 'can_edit')
+
+    def get_can_edit(self, comment):
+        return self.context['can_comment'] and self.context['user_id'] == comment.author_id
+
+
+@method_decorator(never_cache, name='dispatch')
+class FoodHackComments(APIView):
+    permission_classes = [AllowAny]
+
+    def _get_post(self, pk, *, for_update=False):
+        posts = CommunityPost.objects.filter(pk=pk, post_type=CommunityPost.PostType.FOOD_HACK)
+        if for_update:
+            posts = posts.select_for_update()
+        post = posts.first()
+        if post is None:
+            raise FoodHackNotFound()
+        return post
+
+    def get(self, request, pk):
+        post = self._get_post(pk)
+        comments = post.comments.select_related('author', 'parent__author').order_by('created_at', 'pk')
+        can_comment = can_use_food_hacks(request.user)
+        serializer = FoodHackCommentSerializer(
+            comments, many=True,
+            context={'can_comment': can_comment, 'user_id': request.user.pk},
+        )
+        return Response({'results': serializer.data, 'can_comment': can_comment})
+
+    @transaction.atomic
+    def post(self, request, pk):
+        if not can_use_food_hacks(request.user):
+            raise PermissionDenied('Hanya Customer dan Merchant yang dapat berkomentar.')
+        post = self._get_post(pk, for_update=True)
+        data = request.data
+        if not isinstance(data, Mapping) or not isinstance(data.get('content', ''), str):
+            raise ValidationError({'content': ['Isi komentar harus berupa teks.']})
+        if data.get('parent_id') is not None:
+            raise ValidationError({'parent_id': ['Endpoint ini hanya menerima komentar utama.']})
+
+        comment = CommunityComment(post=post, author=request.user)
+        form = CommunityCommentForm(data, instance=comment)
+        if not form.is_valid():
+            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+        comment = form.save()
+        return Response(
+            {'id': comment.pk, 'comment_count': post.comments.count()},
+            status=status.HTTP_201_CREATED,
+        )

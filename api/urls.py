@@ -3,7 +3,7 @@
 from django.urls import path
 
 from community.api import (
-    CommunityFeed, FoodHackDelete, FoodHackDetail, FoodHackEdit, FoodHackList,
+    CommunityFeed, FoodHackComments, FoodHackDelete, FoodHackDetail, FoodHackEdit, FoodHackList,
     FoodHackUpvote, VerifiedReviewList,
 )
 from eco_impact.api import ImpactLogList
@@ -30,6 +30,7 @@ urlpatterns = [
     path("community/food-hacks/<int:pk>/edit/", FoodHackEdit.as_view(), name="food-hack-edit"),
     path("community/food-hacks/<int:pk>/delete/", FoodHackDelete.as_view(), name="food-hack-delete"),
     path("community/food-hacks/<int:pk>/upvote/", FoodHackUpvote.as_view(), name="food-hack-upvote"),
+    path("community/food-hacks/<int:pk>/comments/", FoodHackComments.as_view(), name="food-hack-comments"),
     path("community/reviews/", VerifiedReviewList.as_view(), name="verified-reviews"),
     path("eco-impact/logs/", ImpactLogList.as_view(), name="impact-logs"),
 ]

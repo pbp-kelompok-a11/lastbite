@@ -370,3 +370,71 @@ class ModuleEndpointTests(APITestCase):
         review_path = f'/api/community/food-hacks/{self.review.pk}/upvote/'
         self.assertEqual(self.client.post(review_path, {}, format='json').status_code, 404)
         self.assertFalse(self.review.upvotes.exists())
+
+    def test_food_hack_comments_are_public_scoped_and_ordered(self):
+        root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Bagus!')
+        reply = CommunityComment.objects.create(
+            post=self.hack, author=self.merchant, content='Saya setuju.', parent=root,
+        )
+        other = CommunityPost.objects.create(author=self.merchant, title='Postingan lain')
+        CommunityComment.objects.create(post=other, author=self.merchant, content='Di post lain')
+        self.hack.comments.update(created_at=timezone.now())
+        path = reverse('api:food-hack-comments', args=[self.hack.pk])
+
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        guest = response.json()
+        self.assertFalse(guest['can_comment'])
+        self.assertEqual([comment['id'] for comment in guest['results']], [root.pk, reply.pk])
+        self.assertFalse(guest['results'][0]['can_edit'])
+        self.assertEqual(guest['results'][1]['parent_id'], root.pk)
+        self.assertEqual(guest['results'][1]['parent_author'], self.customer.username)
+
+        self.client.force_login(self.merchant)
+        account = self.client.get(path).json()
+        self.assertTrue(account['can_comment'])
+        self.assertEqual([comment['can_edit'] for comment in account['results']], [False, True])
+        review_path = reverse('api:food-hack-comments', args=[self.review.pk])
+        self.assertEqual(self.client.get(review_path).status_code, 404)
+        self.assertEqual(self.client.post(review_path, {'content': 'Uji'}, format='json').status_code, 404)
+
+    def test_food_hack_comment_creation_validates_role_content_and_shared_count(self):
+        path = reverse('api:food-hack-comments', args=[self.hack.pk])
+        self.assertEqual(self.client.post(path, {'content': 'Uji'}, format='json').status_code, 403)
+        user_without_role = get_user_model().objects.create_user(username='no-comment-role')
+        self.client.force_login(user_without_role)
+        self.assertEqual(self.client.post(path, {'content': 'Uji'}, format='json').status_code, 403)
+
+        self.client.force_login(self.customer)
+        for payload, field in (
+            ({'content': '   '}, 'content'),
+            ({'content': 'x' * 2001}, 'content'),
+            ({'content': ['Uji']}, 'content'),
+            ({'content': 'Uji', 'parent_id': 1}, 'parent_id'),
+        ):
+            with self.subTest(field=field):
+                response = self.client.post(path, payload, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.json()[field])
+        self.assertEqual(self.hack.comments.count(), 0)
+
+        for index, viewer in enumerate((self.customer, self.merchant), start=1):
+            with self.subTest(viewer=viewer):
+                self.client.force_login(viewer)
+                response = self.client.post(
+                    path, {'content': f'  Komentar {index}  ', 'author': self.other_customer.pk},
+                    format='json',
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()['comment_count'], index)
+                comment = self.hack.comments.get(pk=response.json()['id'])
+                self.assertEqual(comment.author, viewer)
+                self.assertEqual(comment.content, f'Komentar {index}')
+                self.assertIsNone(comment.parent_id)
+                web = self.client.get(reverse('community:post_detail', args=[self.hack.pk]))
+                self.assertContains(web, comment.content)
+
+        detail = self.client.get(reverse('api:food-hack-detail', args=[self.hack.pk])).json()
+        self.assertEqual(detail['comment_count'], 2)
+        feed = self.get_feed(post_type='food_hack')['results']
+        self.assertEqual(feed[0]['comment_count'], 2)
