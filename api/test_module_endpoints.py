@@ -484,6 +484,58 @@ class ModuleEndpointTests(APITestCase):
         feed = self.get_feed(post_type='food_hack')['results']
         self.assertEqual(next(item for item in feed if item['id'] == self.hack.pk)['comment_count'], 3)
 
+    def test_comment_like_syncs_web_and_api_without_changing_post_likes(self):
+        root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Induk')
+        reply = CommunityComment.objects.create(
+            post=self.hack, author=self.merchant, parent=root, content='Balasan',
+        )
+        web = reverse('community:comment_like', args=[self.hack.pk, reply.pk])
+        api = reverse('api:food-hack-comment-like', args=[self.hack.pk, reply.pk])
+        listing = reverse('api:food-hack-comments', args=[self.hack.pk])
+        self.assertEqual(self.client.post(api, {}, format='json').status_code, 403)
+
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.post(web, HTTP_X_REQUESTED_WITH='XMLHttpRequest').status_code, 200)
+        self.client.force_login(self.merchant)
+        before = self.client.get(listing).json()['results']
+        self.assertEqual([(item['like_count'], item['has_liked']) for item in before], [
+            (0, False), (1, False),
+        ])
+
+        response = self.client.post(api, {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'comment_id': reply.pk, 'like_count': 2, 'has_liked': True})
+        refreshed = self.client.get(listing).json()['results'][1]
+        self.assertEqual((refreshed['like_count'], refreshed['has_liked']), (2, True))
+        detail = self.client.get(reverse('community:post_detail', args=[self.hack.pk]))
+        rendered = next(comment for comment in detail.context['comments'] if comment.pk == reply.pk)
+        self.assertEqual((rendered.like_count, rendered.has_liked), (2, True))
+        self.assertEqual(self.hack.upvotes.count(), 1)
+
+        response = self.client.post(api, {}, format='json')
+        self.assertEqual(response.json(), {'comment_id': reply.pk, 'like_count': 1, 'has_liked': False})
+        self.client.logout()
+        guest = self.client.get(listing).json()['results'][1]
+        self.assertEqual((guest['like_count'], guest['has_liked']), (1, False))
+
+    def test_comment_like_checks_role_and_food_hack_scope(self):
+        comment = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Komentar')
+        other = CommunityPost.objects.create(author=self.merchant, title='Food Hack lain')
+        path = reverse('api:food-hack-comment-like', args=[self.hack.pk, comment.pk])
+        no_role = get_user_model().objects.create_user(username='no-comment-like-role')
+        self.client.force_login(no_role)
+        self.assertEqual(self.client.post(path, {}, format='json').status_code, 403)
+
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.get(path).status_code, 405)
+        wrong_post = reverse('api:food-hack-comment-like', args=[other.pk, comment.pk])
+        response = self.client.post(wrong_post, {}, format='json')
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()['code'], 'food_hack_comment_not_found')
+        review = reverse('api:food-hack-comment-like', args=[self.review.pk, comment.pk])
+        self.assertEqual(self.client.post(review, {}, format='json').status_code, 404)
+        self.assertFalse(comment.likes.exists())
+
     def test_food_hack_comment_edit_validates_owner_post_and_content(self):
         root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Induk')
         reply = CommunityComment.objects.create(

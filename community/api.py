@@ -18,7 +18,7 @@ from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import CommunityCommentForm, FoodHackForm
 from .models import CommunityComment, CommunityPost
 from .permissions import can_manage_food_hack, can_use_food_hacks
-from .reactions import toggle_food_hack_upvote
+from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
 
 
 class FoodHackNotFound(NotFound):
@@ -199,7 +199,7 @@ class FoodHackUpvote(APIView):
 
     def post(self, request, pk):
         if not can_use_food_hacks(request.user):
-            raise PermissionDenied('Hanya Customer dan Merchant yang dapat memberi apresiasi.')
+            raise PermissionDenied('Hanya Customer dan Merchant yang dapat menyukai Food Hack.')
         try:
             return Response(toggle_food_hack_upvote(pk, request.user))
         except Http404 as error:
@@ -249,10 +249,15 @@ class FoodHackCommentSerializer(serializers.ModelSerializer):
         source='parent.author.get_username', allow_null=True, read_only=True,
     )
     can_edit = serializers.SerializerMethodField()
+    like_count = serializers.IntegerField(read_only=True)
+    has_liked = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = CommunityComment
-        fields = ('id', 'author', 'content', 'created_at', 'parent_id', 'parent_author', 'can_edit')
+        fields = (
+            'id', 'author', 'content', 'created_at', 'parent_id', 'parent_author',
+            'can_edit', 'like_count', 'has_liked',
+        )
 
     def get_can_edit(self, comment):
         return self.context['can_comment'] and self.context['user_id'] == comment.author_id
@@ -264,7 +269,11 @@ class FoodHackComments(APIView):
 
     def get(self, request, pk):
         post = _get_food_hack_for_comments(pk)
-        comments = post.comments.select_related('author', 'parent__author').order_by('created_at', 'pk')
+        comments = (
+            get_comments_with_likes(post, request.user)
+            .select_related('author', 'parent__author')
+            .order_by('created_at', 'pk')
+        )
         can_comment = can_use_food_hacks(request.user)
         serializer = FoodHackCommentSerializer(
             comments, many=True,
@@ -316,3 +325,16 @@ class FoodHackCommentDelete(APIView):
         comment = _locked_owned_comment(request.user, post, comment_pk)
         comment.delete()
         return Response({'id': comment_pk, 'comment_count': post.comments.count()})
+
+
+class FoodHackCommentLike(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, comment_pk):
+        if not can_use_food_hacks(request.user):
+            raise PermissionDenied('Hanya Customer dan Merchant yang dapat menyukai komentar.')
+        post = _get_food_hack_for_comments(pk)
+        try:
+            return Response(toggle_food_hack_comment_like(post, comment_pk, request.user))
+        except Http404 as error:
+            raise FoodHackCommentNotFound() from error

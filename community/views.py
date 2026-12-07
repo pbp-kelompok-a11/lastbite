@@ -4,7 +4,7 @@ from uuid import UUID
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Exists, F, OuterRef
+from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -16,7 +16,7 @@ from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_use_food_hacks
-from .reactions import toggle_food_hack_upvote
+from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
 from accounts.permissions import is_customer, is_merchant
 from order.models import Order
 
@@ -177,15 +177,8 @@ def home(request):
 
 def get_comments_with_replies(post, user):
     # Ambil komentar sekaligus, lalu susun balasannya.
-    likes = CommunityComment.likes.through.objects.filter(
-        communitycomment_id=OuterRef('pk'), user_id=user.pk,
-    )
     comments = list(
-        post.comments.select_related('author__profile', 'parent__author')
-        .annotate(
-            like_count=Count('likes'),
-            has_liked=Exists(likes),
-        )
+        get_comments_with_likes(post, user).select_related('author__profile', 'parent__author')
         .order_by('created_at', 'pk')
     )
     # Susun relasi induk dan balasan dari data yang sudah diambil.
@@ -316,14 +309,7 @@ def toggle_comment_like(request, pk, comment_pk):
     if denied is not None:
         return denied
     post = get_object_or_404(get_food_hacks_with_counts(request.user), pk=pk)
-    with transaction.atomic():
-        comment = get_object_or_404(
-            CommunityComment.objects.select_for_update(), pk=comment_pk, post=post,
-        )
-        if comment.likes.filter(pk=request.user.pk).exists():
-            comment.likes.remove(request.user)
-        else:
-            comment.likes.add(request.user)
+    toggle_food_hack_comment_like(post, comment_pk, request.user)
     return comment_success_response(request, post)
 
 
