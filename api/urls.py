@@ -1,6 +1,6 @@
 """Rute API untuk aplikasi Flutter."""
 
-from django.urls import path
+from django.urls import include, path
 
 from community.api import (
     CommunityFeed, FoodHackCommentDelete, FoodHackCommentEdit, FoodHackCommentLike, FoodHackComments,
@@ -25,6 +25,7 @@ urlpatterns = [
     path("surprise-bags/", SurpriseBagList.as_view(), name="surprise-bags"),
     path("orders/", OrderList.as_view(), name="orders"),
     path("merchant-stores/", MerchantStoreList.as_view(), name="merchant-stores"),
+    path("merchant-stores/", include("merchant_store.api_urls")),
     path("community/feed/", CommunityFeed.as_view(), name="community-feed"),
     path("community/food-hacks/", FoodHackList.as_view(), name="food-hacks"),
     path("community/food-hacks/<int:pk>/", FoodHackDetail.as_view(), name="food-hack-detail"),
