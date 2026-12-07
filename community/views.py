@@ -3,7 +3,6 @@ from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -13,7 +12,10 @@ from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.cache import never_cache
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
-from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
+from .forms import (
+    CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm, save_merchant_review_reply,
+    save_review_for_completed_order,
+)
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
@@ -386,23 +388,6 @@ def delete_food_hack(request, pk):
 # Review pesanan dan balasan Merchant
 
 
-def save_review_for_completed_order(form, user):
-    # Kunci pesanan agar request bersamaan tidak membuat review ganda.
-    # Tangani juga duplikasi yang ditolak database.
-    try:
-        with transaction.atomic():
-            order = get_object_or_404(
-                Order.objects.select_for_update(), pk=form.cleaned_data['related_order'].pk,
-                customer=user, status=Order.Status.COMPLETED,
-            )
-            if CommunityPost.objects.filter(related_order=order, post_type='review').exists():
-                form.add_error('related_order', 'Pesanan ini sudah memiliki review.')
-            else:
-                form.save()
-    except IntegrityError:
-        form.add_error('related_order', 'Pesanan ini sudah memiliki review.')
-
-
 @login_required
 @never_cache
 @require_http_methods(['GET', 'POST'])
@@ -479,20 +464,9 @@ def review_detail(request, pk):
 @login_required
 @require_POST
 def reply_review(request, pk):
-    # Perbarui balasan jika sudah ada.
-    with transaction.atomic():
-        post = get_object_or_404(
-            CommunityPost.objects.select_for_update(), pk=pk, post_type=CommunityPost.PostType.REVIEW,
-        )
-        if not can_reply_to_review(request.user, post):
-            raise PermissionDenied('Hanya Merchant pemilik pesanan yang dapat membalas Review ini.')
-        reply = MerchantReviewReply.objects.filter(review=post).first()
-        form = ReviewReplyForm(request.POST, instance=reply or MerchantReviewReply(
-            review=post, merchant=request.user,
-        ))
-        if not form.is_valid():
-            return render_review_detail(request, post, reply_form=form, status=400)
-        form.save()
+    post, form = save_merchant_review_reply(pk, request.user, request.POST)
+    if form.errors:
+        return render_review_detail(request, post, reply_form=form, status=400)
     url = reverse('community:review_detail', args=[post.pk])
     if request.POST.get('feed'):
         url += '?' + urlencode({'feed': request.POST['feed']})

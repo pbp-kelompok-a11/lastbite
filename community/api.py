@@ -12,10 +12,14 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.permissions import is_customer
 from order.models import Order
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
-from .forms import CommunityCommentForm, FoodHackForm
+from .forms import (
+    CommunityCommentForm, FoodHackForm, ReviewForm, save_merchant_review_reply,
+    save_review_for_completed_order,
+)
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
@@ -159,6 +163,47 @@ class VerifiedReviewList(ListAPIView):
     serializer_class = VerifiedReviewSerializer
     queryset = _verified_reviews()
 
+    def post(self, request):
+        if not is_customer(request.user):
+            raise PermissionDenied('Hanya Customer yang dapat menulis review.')
+        data = request.data
+        if not isinstance(data, Mapping):
+            raise ValidationError({'detail': 'Kirim pesanan, rating, dan isi ulasan.'})
+        if 'content' in data and not isinstance(data['content'], str):
+            raise ValidationError({'content': ['Isi ulasan harus berupa teks.']})
+        if 'related_order' in data and not isinstance(data['related_order'], str):
+            raise ValidationError({'related_order': ['ID pesanan tidak valid.']})
+
+        post = CommunityPost(
+            author=request.user, post_type=CommunityPost.PostType.REVIEW, title='Review pesanan',
+        )
+        form = ReviewForm(data, instance=post, user=request.user)
+        if form.is_valid():
+            saved = save_review_for_completed_order(form, request.user)
+            if saved is not None:
+                return Response({'id': saved.pk}, status=status.HTTP_201_CREATED)
+        raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+
+
+class ReviewableOrderSerializer(serializers.ModelSerializer):
+    merchant_name = serializers.CharField(source='surprise_bag.merchant_name', read_only=True)
+    total_price = serializers.DecimalField(max_digits=None, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = Order
+        fields = ('id', 'food_name', 'merchant_name', 'pickup_date', 'total_price')
+
+
+@method_decorator(never_cache, name='dispatch')
+class ReviewableOrders(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not is_customer(request.user):
+            raise PermissionDenied('Hanya Customer yang dapat menulis review.')
+        orders = ReviewForm.get_reviewable_orders(request.user).order_by('-completed_at', '-pk')
+        return Response({'results': ReviewableOrderSerializer(orders, many=True).data})
+
 
 @method_decorator(never_cache, name='dispatch')
 class VerifiedReviewDetail(APIView):
@@ -168,6 +213,24 @@ class VerifiedReviewDetail(APIView):
         post = _verified_reviews().select_related('merchant_reply').filter(pk=pk).first()
         if post is None:
             raise VerifiedReviewNotFound()
+        serializer = VerifiedReviewDetailSerializer(post, context={'request': request})
+        return Response(serializer.data)
+
+
+@method_decorator(never_cache, name='dispatch')
+class VerifiedReviewReply(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        data = request.data
+        if not isinstance(data, Mapping) or not isinstance(data.get('content', ''), str):
+            raise ValidationError({'content': ['Balasan harus berupa teks.']})
+        try:
+            post, form = save_merchant_review_reply(pk, request.user, data)
+        except Http404 as error:
+            raise VerifiedReviewNotFound() from error
+        if form.errors:
+            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
         serializer = VerifiedReviewDetailSerializer(post, context={'request': request})
         return Response(serializer.data)
 
