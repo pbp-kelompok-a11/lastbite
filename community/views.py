@@ -3,7 +3,7 @@ from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -13,7 +13,9 @@ from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.cache import never_cache
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
-from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
+from .forms import (
+    CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm, save_review_for_completed_order,
+)
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
@@ -384,23 +386,6 @@ def delete_food_hack(request, pk):
 
 
 # Review pesanan dan balasan Merchant
-
-
-def save_review_for_completed_order(form, user):
-    # Kunci pesanan agar request bersamaan tidak membuat review ganda.
-    # Tangani juga duplikasi yang ditolak database.
-    try:
-        with transaction.atomic():
-            order = get_object_or_404(
-                Order.objects.select_for_update(), pk=form.cleaned_data['related_order'].pk,
-                customer=user, status=Order.Status.COMPLETED,
-            )
-            if CommunityPost.objects.filter(related_order=order, post_type='review').exists():
-                form.add_error('related_order', 'Pesanan ini sudah memiliki review.')
-            else:
-                form.save()
-    except IntegrityError:
-        form.add_error('related_order', 'Pesanan ini sudah memiliki review.')
 
 
 @login_required

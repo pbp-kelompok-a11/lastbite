@@ -1,4 +1,7 @@
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
+
 from django import forms
+from django.db import IntegrityError, OperationalError, connection, transaction
 
 from order.models import Order
 
@@ -51,6 +54,7 @@ class ReviewForm(forms.ModelForm):
         order_field.required = True
         order_field.queryset = self.get_reviewable_orders(user)
         order_field.label_from_instance = self.format_order_label
+        order_field.error_messages['invalid_choice'] = 'Pesanan tidak tersedia atau sudah diulas.'
 
     @staticmethod
     def get_reviewable_orders(user):
@@ -61,7 +65,7 @@ class ReviewForm(forms.ModelForm):
         return (
             Order.objects.filter(customer=user, status=Order.Status.COMPLETED)
             .exclude(community_posts__post_type=CommunityPost.PostType.REVIEW)
-            .select_related('surprise_bag__merchant')
+            .select_related('surprise_bag__merchant__merchant_store')
         )
 
     @staticmethod
@@ -81,6 +85,33 @@ class ReviewForm(forms.ModelForm):
             self.instance.title = f'Review {order.food_name}'
 
         return cleaned_data
+
+
+def save_review_for_completed_order(form, user):
+    order_id = form.cleaned_data['related_order'].pk
+    reviews = CommunityPost.objects.filter(related_order_id=order_id, post_type=CommunityPost.PostType.REVIEW)
+    try:
+        with transaction.atomic():
+            # Web dan API mengunci pesanan yang sama sebelum memeriksa ulang kelayakan.
+            order = Order.objects.select_for_update().filter(
+                pk=order_id, customer=user, status=Order.Status.COMPLETED,
+            ).first()
+            if order is None or reviews.exists():
+                form.add_error('related_order', 'Pesanan tidak tersedia atau sudah diulas.')
+            else:
+                return form.save()
+    except IntegrityError:
+        # Constraint unik tetap melindungi pesanan jika ada penulis lain.
+        if not reviews.exists():
+            raise
+        form.add_error('related_order', 'Pesanan ini sudah diulas.')
+    except OperationalError as error:
+        # SQLite lokal dapat menolak penulis kedua saat transaksi pertama masih berjalan.
+        sqlite_code = getattr(error.__cause__, 'sqlite_errorcode', 0) & 0xFF
+        if connection.vendor != 'sqlite' or sqlite_code not in (SQLITE_BUSY, SQLITE_LOCKED):
+            raise
+        form.add_error('related_order', 'Pesanan sedang diproses. Muat ulang daftar pesanan.')
+    return None
 
 
 class ReviewReplyForm(forms.ModelForm):

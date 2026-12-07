@@ -145,6 +145,75 @@ class ModuleEndpointTests(APITestCase):
             [post['id'] for post in feed['results']], [self.hack.pk, content_match.pk],
         )
 
+    def make_review_order(self, customer=None, status=Order.Status.COMPLETED):
+        return Order.objects.create(
+            customer=customer or self.customer, surprise_bag=self.bag, food_name=self.bag.name,
+            quantity=1, original_price=30000, discounted_price=12000, pickup_date=timezone.localdate(),
+            pickup_start=time(18), pickup_end=time(20), reservation_key=uuid.uuid4(),
+            status=status, completed_at=timezone.now() if status == Order.Status.COMPLETED else None,
+        )
+
+    def test_reviewable_orders_and_created_review_share_data_with_web_and_feed(self):
+        list_path = reverse('api:reviewable-orders')
+        create_path = reverse('api:verified-reviews')
+        order = self.make_review_order()
+        self.make_review_order(status=Order.Status.PENDING)
+        self.make_review_order(customer=self.other_customer)
+        payload = {'related_order': str(order.pk), 'rating': 4, 'content': '  Masih hangat.  '}
+        for viewer in (None, self.merchant):
+            if viewer:
+                self.client.force_login(viewer)
+            self.assertEqual(self.client.get(list_path).status_code, 403)
+            self.assertEqual(self.client.post(create_path, payload, format='json').status_code, 403)
+
+        self.client.force_login(self.customer)
+        eligible = self.client.get(list_path).json()['results']
+        self.assertEqual([item['id'] for item in eligible], [str(order.pk)])
+        self.assertEqual(eligible[0]['merchant_name'], self.store.name)
+        self.assertEqual(eligible[0]['total_price'], '12000.00')
+        response = self.client.post(create_path, {
+            **payload, 'title': 'Judul dari klien', 'author': self.other_customer.pk,
+        }, format='json')
+        self.assertEqual(response.status_code, 201)
+        review = CommunityPost.objects.get(pk=response.json()['id'])
+        self.assertEqual((review.title, review.content, review.rating), (
+            f'Review {order.food_name}', 'Masih hangat.', 4,
+        ))
+        self.assertEqual(review.author, self.customer)
+        self.assertEqual(review.related_order, order)
+        self.assertEqual(self.client.get(list_path).json()['results'], [])
+
+        duplicate = self.client.post(create_path, payload, format='json')
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn('related_order', duplicate.json())
+        self.assertEqual(order.community_posts.filter(post_type=CommunityPost.PostType.REVIEW).count(), 1)
+        feed = self.get_feed(post_type='review')['results']
+        self.assertIn(review.pk, [item['id'] for item in feed])
+        self.assertContains(self.client.get(reverse('community:review_detail', args=[review.pk])), review.content)
+
+    def test_create_verified_review_rejects_invalid_order_rating_and_content(self):
+        path = reverse('api:verified-reviews')
+        order = self.make_review_order()
+        pending = self.make_review_order(status=Order.Status.PENDING)
+        foreign = self.make_review_order(customer=self.other_customer)
+        self.client.force_login(self.customer)
+        payload = {'related_order': str(order.pk), 'rating': 5, 'content': 'Uji'}
+        for field, value in (
+            ('related_order', str(pending.pk)),
+            ('related_order', str(foreign.pk)),
+            ('related_order', str(uuid.uuid4())),
+            ('related_order', 'UUID salah'),
+            ('rating', 0),
+            ('rating', 6),
+            ('content', '   '),
+            ('content', ['bukan teks']),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self.client.post(path, {**payload, field: value}, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.json())
+        self.assertFalse(order.community_posts.exists())
+
     def test_verified_review_detail_includes_web_reply_and_merchant_permissions(self):
         path = reverse('api:verified-review-detail', args=[self.review.pk])
         guest = self.client.get(path)
