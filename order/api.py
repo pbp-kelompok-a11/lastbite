@@ -19,13 +19,17 @@ from .views import _visible_orders
 
 class OrderSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source='customer.username', read_only=True)
+    merchant_name = serializers.CharField(source='surprise_bag.merchant_name', read_only=True)
+    store_id = serializers.IntegerField(
+        source='surprise_bag.merchant.merchant_store.pk', read_only=True, default=None,
+    )
 
     class Meta:
         model = Order
         fields = (
             'id', 'surprise_bag', 'food_name', 'quantity', 'discounted_price',
             'total_price', 'status', 'pickup_date', 'pickup_start', 'pickup_end',
-            'created_at', 'completed_at', 'customer_name',
+            'created_at', 'completed_at', 'customer_name', 'merchant_name', 'store_id',
         )
 
 
