@@ -178,16 +178,16 @@ class ImpactSummaryAPI(APIView):
             },
         })
 
-    def _validate_and_save_log(data, instance=None):
-        form = ImpactLogForm(data, instance=instance)
-        if not form.is_valid():
-            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
-        cleaned = form.cleaned_data
-        if cleaned['quantity'] < 1:
-            raise ValidationError({'quantity': ['Jumlah porsi minimal 1.']})
-        if cleaned['original_price'] < 0 or cleaned['discounted_price'] < 0:
-            raise ValidationError({'original_price': ['Harga tidak boleh bernilai negatif.']})
-        return form
+def _validate_and_save_log(data, instance=None):
+    form = ImpactLogForm(data, instance=instance)
+    if not form.is_valid():
+        raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+    cleaned = form.cleaned_data
+    if cleaned['quantity'] < 1:
+        raise ValidationError({'quantity': ['Jumlah porsi minimal 1.']})
+    if cleaned['original_price'] < 0 or cleaned['discounted_price'] < 0:
+        raise ValidationError({'original_price': ['Harga tidak boleh bernilai negatif.']})
+    return form
 
 
 class ImpactLogCreateAPI(APIView):

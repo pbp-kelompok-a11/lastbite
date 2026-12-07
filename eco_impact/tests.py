@@ -7,6 +7,7 @@ from django.contrib.auth.models import User
 from accounts.models import UserProfile
 from eco_impact.models import ImpactLog
 from eco_impact.forms import ImpactLogForm
+from rest_framework.test import APIClient
 
 
 class ImpactLogModelTests(TestCase):
@@ -223,3 +224,153 @@ class ImpactLogFormTests(TestCase):
     def test_invalid_form_missing_required_fields(self):
         form = ImpactLogForm(data={'food_name': ''})
         self.assertFalse(form.is_valid())
+
+class ImpactLogDRFMobileAPITests(TestCase):
+    """Pengujian endpoint DRF Eco Impact untuk integrasi aplikasi Flutter."""
+
+    def setUp(self):
+        self.customer = User.objects.create_user(username='cust_drf', password='password123')
+        UserProfile.objects.create(user=self.customer, role='customer')
+
+        self.other_customer = User.objects.create_user(username='cust_drf_2', password='password123')
+        UserProfile.objects.create(user=self.other_customer, role='customer')
+
+        self.merchant = User.objects.create_user(username='merch_drf', password='password123')
+        UserProfile.objects.create(user=self.merchant, role='merchant')
+
+        self.api_client = APIClient()
+
+        now = timezone.now()
+        self.recent_log = ImpactLog.objects.create(
+            user=self.customer,
+            source='manual',
+            food_name='Roti Rapat',
+            quantity=2,
+            original_price=Decimal('20000'),
+            discounted_price=Decimal('10000'),
+            notes='Toko Senja',
+            created_at=now - timedelta(days=2),
+        )
+        self.older_log = ImpactLog.objects.create(
+            user=self.customer,
+            source='manual',
+            food_name='Bento Lama',
+            quantity=3,
+            original_price=Decimal('30000'),
+            discounted_price=Decimal('15000'),
+            notes='Warung Kampus',
+            created_at=now - timedelta(days=15),
+        )
+        self.order_log = ImpactLog.objects.create(
+            user=self.customer,
+            source='order',
+            food_name='Surprise Bag Otomatis',
+            quantity=1,
+            original_price=Decimal('40000'),
+            discounted_price=Decimal('20000'),
+            created_at=now - timedelta(days=1),
+        )
+
+    def test_summary_api_permissions_and_period_filter(self):
+        summary_url = reverse('api:impact-summary')
+        # Guest ditolak (403)
+        self.assertEqual(self.api_client.get(summary_url).status_code, 403)
+
+        # Merchant ditolak (403)
+        self.api_client.force_authenticate(user=self.merchant)
+        self.assertEqual(self.api_client.get(summary_url).status_code, 403)
+
+        # Customer: weekly hanya hitung recent_log (2) + order_log (1) = 3 bag
+        self.api_client.force_authenticate(user=self.customer)
+        res_weekly = self.api_client.get(summary_url + '?period=weekly')
+        self.assertEqual(res_weekly.status_code, 200)
+        self.assertEqual(res_weekly.json()['total_bags_count'], 3)
+
+        # Monthly hitung ketiganya = 6 bag
+        res_monthly = self.api_client.get(summary_url + '?period=monthly')
+        self.assertEqual(res_monthly.status_code, 200)
+        data = res_monthly.json()
+        self.assertEqual(data['total_bags_count'], 6)
+        self.assertEqual(data['level']['name'], 'Food Rescuer')
+        self.assertEqual(len(data['monthly_trend']), 6)
+
+    def test_logs_list_period_filter_and_fields(self):
+        self.api_client.force_authenticate(user=self.customer)
+        res = self.api_client.get(reverse('api:impact-logs') + '?period=weekly')
+        self.assertEqual(res.status_code, 200)
+        logs = res.json()
+        self.assertEqual(len(logs), 2)
+        self.assertIn('store_name', logs[0])
+        self.assertIn('food_weight_kg', logs[0])
+        self.assertIn('formatted_date', logs[0])
+
+    def test_create_manual_log_via_drf(self):
+        self.api_client.force_authenticate(user=self.customer)
+        url = reverse('api:impact-log-create')
+        res = self.api_client.post(url, {
+            'food_name': 'Pastry Sore',
+            'quantity': 2,
+            'original_price': '25000',
+            'discounted_price': '12000',
+            'notes': 'Bakery Maju',
+        }, format='json')
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.json()['source'], 'manual')
+        self.assertEqual(res.json()['money_saved'], 26000.0)
+
+        # Quantity < 1 ditolak (400)
+        bad_res = self.api_client.post(url, {
+            'food_name': 'Salah',
+            'quantity': 0,
+            'original_price': '10000',
+            'discounted_price': '5000',
+        }, format='json')
+        self.assertEqual(bad_res.status_code, 400)
+
+    def test_edit_manual_log_and_security_guards(self):
+        self.api_client.force_authenticate(user=self.customer)
+        # Edit log manual milik sendiri -> 200
+        edit_url = reverse('api:impact-log-edit', kwargs={'pk': self.recent_log.pk})
+        res = self.api_client.post(edit_url, {
+            'food_name': 'Roti Rapat Updated',
+            'quantity': 4,
+            'original_price': '20000',
+            'discounted_price': '10000',
+            'notes': 'Toko Senja Baru',
+        }, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.recent_log.refresh_from_db()
+        self.assertEqual(self.recent_log.food_name, 'Roti Rapat Updated')
+
+        # Edit log order otomatis -> 403
+        order_edit_url = reverse('api:impact-log-edit', kwargs={'pk': self.order_log.pk})
+        self.assertEqual(self.api_client.post(order_edit_url, {
+            'food_name': 'Hack',
+            'quantity': 1,
+            'original_price': '10000',
+            'discounted_price': '5000',
+        }, format='json').status_code, 403)
+
+        # IDOR: user lain coba edit -> 404
+        self.api_client.force_authenticate(user=self.other_customer)
+        self.assertEqual(self.api_client.post(edit_url, {
+            'food_name': 'IDOR',
+            'quantity': 1,
+            'original_price': '10000',
+            'discounted_price': '5000',
+        }, format='json').status_code, 404)
+
+    def test_delete_manual_log_and_security_guards(self):
+        self.api_client.force_authenticate(user=self.other_customer)
+        del_url = reverse('api:impact-log-delete', kwargs={'pk': self.recent_log.pk})
+        # IDOR -> 404
+        self.assertEqual(self.api_client.post(del_url).status_code, 404)
+
+        self.api_client.force_authenticate(user=self.customer)
+        # Hapus log order -> 403
+        order_del_url = reverse('api:impact-log-delete', kwargs={'pk': self.order_log.pk})
+        self.assertEqual(self.api_client.post(order_del_url).status_code, 403)
+
+        # Hapus log manual milik sendiri -> 200
+        self.assertEqual(self.api_client.post(del_url).status_code, 200)
+        self.assertFalse(ImpactLog.objects.filter(pk=self.recent_log.pk).exists())
