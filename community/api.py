@@ -277,11 +277,19 @@ class FoodHackComments(APIView):
         if not can_use_food_hacks(request.user):
             raise PermissionDenied('Hanya Customer dan Merchant yang dapat berkomentar.')
         post = _get_food_hack_for_comments(pk, for_update=True)
-        data = request.data
-        if isinstance(data, Mapping) and data.get('parent_id') is not None:
-            raise ValidationError({'parent_id': ['Endpoint ini hanya menerima komentar utama.']})
+        parent_id = request.data.get('parent_id') if isinstance(request.data, Mapping) else None
+        parent = None
+        if parent_id is not None:
+            if type(parent_id) is not int or not 0 < parent_id <= 2**63 - 1:
+                raise ValidationError({'parent_id': ['ID komentar yang dibalas tidak valid.']})
+            # Pilih komentar yang sudah ada di post ini sebagai induk komentar baru.
+            parent = post.comments.filter(pk=parent_id).first()
+            if parent is None:
+                raise FoodHackCommentNotFound()
 
-        comment = _save_comment(data, CommunityComment(post=post, author=request.user))
+        comment = _save_comment(
+            request.data, CommunityComment(post=post, author=request.user, parent=parent),
+        )
         return Response(
             {'id': comment.pk, 'comment_count': post.comments.count()},
             status=status.HTTP_201_CREATED,

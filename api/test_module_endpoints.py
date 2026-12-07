@@ -410,7 +410,6 @@ class ModuleEndpointTests(APITestCase):
             ({'content': '   '}, 'content'),
             ({'content': 'x' * 2001}, 'content'),
             ({'content': ['Uji']}, 'content'),
-            ({'content': 'Uji', 'parent_id': 1}, 'parent_id'),
         ):
             with self.subTest(field=field):
                 response = self.client.post(path, payload, format='json')
@@ -438,6 +437,52 @@ class ModuleEndpointTests(APITestCase):
         self.assertEqual(detail['comment_count'], 2)
         feed = self.get_feed(post_type='food_hack')['results']
         self.assertEqual(feed[0]['comment_count'], 2)
+
+    def test_food_hack_replies_use_existing_comments_from_the_same_post(self):
+        root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Induk')
+        other_post = CommunityPost.objects.create(author=self.merchant, title='Food Hack lain')
+        foreign_comment = CommunityComment.objects.create(
+            post=other_post, author=self.merchant, content='Komentar di post lain',
+        )
+        path = reverse('api:food-hack-comments', args=[self.hack.pk])
+        payload = {'content': 'Balasan dari aplikasi.', 'parent_id': root.pk}
+        self.assertEqual(self.client.post(path, payload, format='json').status_code, 403)
+        self.client.force_login(self.merchant)
+
+        for invalid in (True, str(root.pk), float(root.pk), 0, -1, 2**63):
+            with self.subTest(parent_id=invalid):
+                response = self.client.post(path, {**payload, 'parent_id': invalid}, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('parent_id', response.json())
+        for unavailable in (foreign_comment.pk, foreign_comment.pk + 100):
+            response = self.client.post(path, {**payload, 'parent_id': unavailable}, format='json')
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json()['code'], 'food_hack_comment_not_found')
+        self.assertEqual(self.hack.comments.count(), 1)
+
+        # ID masukan tidak dapat mengubah komentar induk atau menjadi ID balasan.
+        response = self.client.post(path, {**payload, 'id': root.pk}, format='json')
+        self.assertEqual(response.status_code, 201)
+        reply = self.hack.comments.get(pk=response.json()['id'])
+        self.assertNotEqual(reply.pk, root.pk)
+        self.assertEqual(reply.parent_id, root.pk)
+        self.assertEqual(reply.author, self.merchant)
+        self.assertEqual(response.json()['comment_count'], 2)
+
+        self.client.force_login(self.customer)
+        nested = self.client.post(path, {
+            'content': 'Balasan berikutnya.', 'parent_id': reply.pk,
+        }, format='json')
+        self.assertEqual(nested.status_code, 201)
+        self.assertEqual(nested.json()['comment_count'], 3)
+        listing = self.client.get(path).json()['results']
+        self.assertEqual([item['parent_id'] for item in listing], [None, root.pk, reply.pk])
+        self.assertEqual(listing[2]['parent_author'], self.merchant.username)
+        web = self.client.get(reverse('community:post_detail', args=[self.hack.pk]))
+        self.assertContains(web, payload['content'])
+        self.assertContains(web, 'Balasan berikutnya.')
+        feed = self.get_feed(post_type='food_hack')['results']
+        self.assertEqual(next(item for item in feed if item['id'] == self.hack.pk)['comment_count'], 3)
 
     def test_food_hack_comment_edit_validates_owner_post_and_content(self):
         root = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Induk')
