@@ -3,9 +3,7 @@ from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.core.paginator import Paginator
-from django.db import IntegrityError, transaction
-from django.db.models import Count, Exists, F, OuterRef, Q
+from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -13,28 +11,16 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.cache import never_cache
 
-from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
+from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
+from .forms import (
+    CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm, save_merchant_review_reply,
+    save_review_for_completed_order,
+)
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
-from accounts.permissions import is_customer, is_merchant
+from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
+from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
+from accounts.permissions import is_customer
 from order.models import Order
-
-
-FEED_SORT_OPTIONS = {
-    'all': [('newest', 'Newest'), ('oldest', 'Oldest')],
-    'food_hack': [('newest', 'Newest'), ('oldest', 'Oldest'), ('likes', 'Most Liked')],
-    'review': [('newest', 'Newest'), ('oldest', 'Oldest'),
-               ('rating_highest', 'Highest Rated'), ('rating_lowest', 'Lowest Rated')],
-}
-
-FEED_ORDERING = {
-    'newest': ('-created_at', '-pk'),
-    'oldest': ('created_at', 'pk'),
-    'likes': ('-upvote_count', '-created_at', '-pk'),
-    'rating_highest': ('-rating', '-created_at', '-pk'),
-    'rating_lowest': ('rating', '-created_at', '-pk'),
-}
-
-POSTS_PER_PAGE = 10
 
 
 # Bantuan request dan akses data
@@ -51,96 +37,7 @@ def get_feed_query(request):
     return request.GET.get('feed', '')
 
 
-def can_use_food_hacks(user):
-    return is_customer(user) or is_merchant(user)
-
-
-def get_visible_posts_with_counts(user):
-    # Food Hack selalu masuk feed; Review harus berasal dari pesanan yang valid.
-    food_hack_filter = Q(post_type=CommunityPost.PostType.FOOD_HACK)
-    verified_review_filter = Q(
-        post_type=CommunityPost.PostType.REVIEW,
-        related_order__status=Order.Status.COMPLETED,
-        related_order__customer_id=F('author_id'),
-    )
-
-    # OuterRef menghubungkan pengecekan like ke setiap postingan pada query utama.
-    user_votes = CommunityPost.upvotes.through.objects.filter(
-        communitypost_id=OuterRef('pk'),
-        user_id=user.pk,
-    )
-
-    return (
-        CommunityPost.objects.filter(food_hack_filter | verified_review_filter)
-        .select_related('author__profile', 'related_order__surprise_bag__merchant')
-        .annotate(
-            upvote_count=Count('upvotes', distinct=True),
-            has_upvoted=Exists(user_votes),
-            comment_count=Count('comments', distinct=True),
-        )
-        .order_by('-created_at', '-pk')
-    )
-
-
-def get_food_hacks_with_counts(user):
-    return get_visible_posts_with_counts(user).filter(post_type=CommunityPost.PostType.FOOD_HACK)
-
-
 # Feed
-
-
-def read_feed_filters(request):
-    # Gunakan default jika filter dari URL tidak valid.
-    post_type = request.GET.get('post_type', 'all')
-    if post_type not in ('all', CommunityPost.PostType.FOOD_HACK, CommunityPost.PostType.REVIEW):
-        post_type = 'all'
-    query = request.GET.get('q', '').strip()
-    sort_options = FEED_SORT_OPTIONS
-    sort = request.GET.get('sort', 'newest')
-    if sort not in dict(sort_options[post_type]):
-        sort = 'newest'
-    liked_only = post_type == 'food_hack' and request.GET.get('liked') == '1'
-    mine_only = post_type == 'all' and request.GET.get('mine') == '1'
-    rating = 'all'
-    if post_type == 'review':
-        rating = request.GET.get('rating', 'all')
-    if rating not in ('all', '1', '2', '3', '4', '5'):
-        rating = 'all'
-    return {
-        'post_type': post_type,
-        'query': query,
-        'sort': sort,
-        'liked_only': liked_only,
-        'mine_only': mine_only,
-        'rating': rating,
-        'sort_options': sort_options,
-    }
-
-
-def filter_posts(posts, user, filters):
-    post_type = filters['post_type']
-    query = filters['query']
-    liked_only = filters['liked_only']
-    mine_only = filters['mine_only']
-    rating = filters['rating']
-    if mine_only:
-        posts = posts.filter(author=user)
-    if post_type != 'all':
-        posts = posts.filter(post_type=post_type)
-    # Cari di judul dan isi postingan.
-    if query:
-        posts = posts.filter(Q(title__icontains=query) | Q(content__icontains=query))
-    if rating != 'all':
-        posts = posts.filter(rating=int(rating))
-    if liked_only:
-        posts = posts.filter(has_upvoted=True)
-    return posts
-
-
-def sort_posts(posts, sort):
-    # Awalan '-' untuk urutan menurun.
-    # pk menjaga urutan saat nilai utama sama.
-    return posts.order_by(*FEED_ORDERING[sort])
 
 
 def get_page_numbers(page_obj):
@@ -257,7 +154,7 @@ def build_feed_context(user, filters, page_obj):
 @require_safe
 @vary_on_headers('X-Requested-With')
 def home(request):
-    filters = read_feed_filters(request)
+    filters = read_feed_filters(request.GET)
 
     # Filter milik sendiri dan disukai memerlukan login.
     needs_login = filters['liked_only'] or filters['mine_only']
@@ -267,10 +164,7 @@ def home(request):
             return JsonResponse({'login_url': login_url}, status=401)
         return redirect(login_url)
 
-    posts = get_visible_posts_with_counts(request.user)
-    posts = filter_posts(posts, request.user, filters)
-    posts = sort_posts(posts, filters['sort'])
-    page_obj = Paginator(posts, POSTS_PER_PAGE).get_page(request.GET.get('page'))
+    page_obj = get_feed_page(request.user, filters, request.GET.get('page'))
     context = build_feed_context(request.user, filters, page_obj)
 
     # Untuk AJAX, kirim bagian feed saja.
@@ -285,15 +179,8 @@ def home(request):
 
 def get_comments_with_replies(post, user):
     # Ambil komentar sekaligus, lalu susun balasannya.
-    likes = CommunityComment.likes.through.objects.filter(
-        communitycomment_id=OuterRef('pk'), user_id=user.pk,
-    )
     comments = list(
-        post.comments.select_related('author__profile', 'parent__author')
-        .annotate(
-            like_count=Count('likes'),
-            has_liked=Exists(likes),
-        )
+        get_comments_with_likes(post, user).select_related('author__profile', 'parent__author')
         .order_by('created_at', 'pk')
     )
     # Susun relasi induk dan balasan dari data yang sudah diambil.
@@ -327,7 +214,7 @@ def render_post_detail(request, post, form=None, editing_comment=None, replying_
     return render(request, template, {
         'post': post,
         'back_url': back_url,
-        'can_manage_post': request.user == post.author and can_use_food_hacks(request.user),
+        'can_manage_post': can_manage_food_hack(request.user, post),
         'can_upvote': can_use_food_hacks(request.user),
         'can_comment': can_use_food_hacks(request.user),
         'comments': comments,
@@ -424,14 +311,7 @@ def toggle_comment_like(request, pk, comment_pk):
     if denied is not None:
         return denied
     post = get_object_or_404(get_food_hacks_with_counts(request.user), pk=pk)
-    with transaction.atomic():
-        comment = get_object_or_404(
-            CommunityComment.objects.select_for_update(), pk=comment_pk, post=post,
-        )
-        if comment.likes.filter(pk=request.user.pk).exists():
-            comment.likes.remove(request.user)
-        else:
-            comment.likes.add(request.user)
+    toggle_food_hack_comment_like(post, comment_pk, request.user)
     return comment_success_response(request, post)
 
 
@@ -447,20 +327,10 @@ def toggle_upvote(request, pk):
         return JsonResponse({'error': 'Silakan login untuk memberi like.', 'login_url': login_url}, status=401)
     if not can_use_food_hacks(request.user):
         return JsonResponse({'error': 'Hanya Customer dan Merchant yang dapat memberi like.'}, status=403)
-    with transaction.atomic():
-        post = get_object_or_404(
-            CommunityPost.objects.select_for_update(),
-            pk=pk, post_type=CommunityPost.PostType.FOOD_HACK,
-        )
-        has_upvoted = post.upvotes.filter(pk=request.user.pk).exists()
-        if has_upvoted:
-            post.upvotes.remove(request.user)
-        else:
-            post.upvotes.add(request.user)
-        count = post.upvotes.count()
+    result = toggle_food_hack_upvote(pk, request.user)
     if not is_ajax_request(request):
         return redirect('community:post_detail', pk=pk)
-    return JsonResponse({'post_id': pk, 'has_upvoted': not has_upvoted, 'upvote_count': count})
+    return JsonResponse(result)
 
 
 # Food Hack: tambah, edit, hapus
@@ -518,23 +388,6 @@ def delete_food_hack(request, pk):
 # Review pesanan dan balasan Merchant
 
 
-def save_review_for_completed_order(form, user):
-    # Kunci pesanan agar request bersamaan tidak membuat review ganda.
-    # Tangani juga duplikasi yang ditolak database.
-    try:
-        with transaction.atomic():
-            order = get_object_or_404(
-                Order.objects.select_for_update(), pk=form.cleaned_data['related_order'].pk,
-                customer=user, status=Order.Status.COMPLETED,
-            )
-            if CommunityPost.objects.filter(related_order=order, post_type='review').exists():
-                form.add_error('related_order', 'Pesanan ini sudah memiliki review.')
-            else:
-                form.save()
-    except IntegrityError:
-        form.add_error('related_order', 'Pesanan ini sudah memiliki review.')
-
-
 @login_required
 @never_cache
 @require_http_methods(['GET', 'POST'])
@@ -578,14 +431,6 @@ def create_review(request):
     })
 
 
-def can_reply_to_review(user, post):
-    return (
-        is_merchant(user)
-        and post.is_verified_purchase
-        and post.related_order.surprise_bag.merchant_id == user.pk
-    )
-
-
 def render_review_detail(request, post, reply_form=None, status=200):
     reply = MerchantReviewReply.objects.filter(review=post).select_related('merchant').first()
     can_reply = can_reply_to_review(request.user, post)
@@ -619,20 +464,9 @@ def review_detail(request, pk):
 @login_required
 @require_POST
 def reply_review(request, pk):
-    # Perbarui balasan jika sudah ada.
-    with transaction.atomic():
-        post = get_object_or_404(
-            CommunityPost.objects.select_for_update(), pk=pk, post_type=CommunityPost.PostType.REVIEW,
-        )
-        if not can_reply_to_review(request.user, post):
-            raise PermissionDenied('Hanya Merchant pemilik pesanan yang dapat membalas Review ini.')
-        reply = MerchantReviewReply.objects.filter(review=post).first()
-        form = ReviewReplyForm(request.POST, instance=reply or MerchantReviewReply(
-            review=post, merchant=request.user,
-        ))
-        if not form.is_valid():
-            return render_review_detail(request, post, reply_form=form, status=400)
-        form.save()
+    post, form = save_merchant_review_reply(pk, request.user, request.POST)
+    if form.errors:
+        return render_review_detail(request, post, reply_form=form, status=400)
     url = reverse('community:review_detail', args=[post.pk])
     if request.POST.get('feed'):
         url += '?' + urlencode({'feed': request.POST['feed']})
