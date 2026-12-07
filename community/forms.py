@@ -1,11 +1,14 @@
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 
 from django import forms
+from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, OperationalError, connection, transaction
+from django.shortcuts import get_object_or_404
 
 from order.models import Order
 
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
+from .permissions import can_reply_to_review
 
 
 class FoodHackForm(forms.ModelForm):
@@ -126,6 +129,24 @@ class ReviewReplyForm(forms.ModelForm):
                 'placeholder': 'Tanggapi pengalaman Customer dengan ramah.',
             }),
         }
+
+
+@transaction.atomic
+def save_merchant_review_reply(review_id, user, data):
+    # Kunci ulasan yang sama untuk balasan dari web dan Flutter.
+    post = get_object_or_404(
+        CommunityPost.objects.select_for_update(),
+        pk=review_id, post_type=CommunityPost.PostType.REVIEW,
+    )
+    if not can_reply_to_review(user, post):
+        raise PermissionDenied('Hanya Merchant pemilik pesanan yang dapat membalas Review ini.')
+    reply = MerchantReviewReply.objects.filter(review=post).first()
+    form = ReviewReplyForm(data, instance=reply or MerchantReviewReply(
+        review=post, merchant=user,
+    ))
+    if form.is_valid():
+        form.save()
+    return post, form
 
 
 class CommunityCommentForm(forms.ModelForm):

@@ -5,7 +5,7 @@ from django.urls import path
 from community.api import (
     CommunityFeed, FoodHackCommentDelete, FoodHackCommentEdit, FoodHackCommentLike, FoodHackComments,
     FoodHackDelete, FoodHackDetail, FoodHackEdit, FoodHackList,
-    FoodHackUpvote, ReviewableOrders, VerifiedReviewDetail, VerifiedReviewList,
+    FoodHackUpvote, ReviewableOrders, VerifiedReviewDetail, VerifiedReviewList, VerifiedReviewReply,
 )
 from eco_impact.api import ImpactLogList
 from merchant_store.api import MerchantStoreList
@@ -41,5 +41,6 @@ urlpatterns = [
     path("community/reviews/", VerifiedReviewList.as_view(), name="verified-reviews"),
     path("community/reviewable-orders/", ReviewableOrders.as_view(), name="reviewable-orders"),
     path("community/reviews/<int:pk>/", VerifiedReviewDetail.as_view(), name="verified-review-detail"),
+    path("community/reviews/<int:pk>/reply/", VerifiedReviewReply.as_view(), name="verified-review-reply"),
     path("eco-impact/logs/", ImpactLogList.as_view(), name="impact-logs"),
 ]

@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from accounts.models import UserProfile
-from community.models import CommunityComment, CommunityPost
+from community.models import CommunityComment, CommunityPost, MerchantReviewReply
 from eco_impact.models import ImpactLog
 from merchant_store.models import MerchantStore
 from order.models import Order
@@ -242,6 +242,58 @@ class ModuleEndpointTests(APITestCase):
             self.assertEqual(data['merchant_reply']['content'], 'Terima kasih sudah mampir.')
             self.assertTrue(data['merchant_reply']['created_at'])
             self.assertNotIn('related_order', data)
+
+    def test_merchant_reply_can_be_created_in_api_and_edited_from_either_client(self):
+        api = reverse('api:verified-review-reply', args=[self.review.pk])
+        web = reverse('community:review_reply', args=[self.review.pk])
+        self.client.force_login(self.merchant)
+        response = self.client.post(api, {'content': '  Terima kasih!  '}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['can_reply'])
+        self.assertEqual(response.json()['merchant_reply']['content'], 'Terima kasih!')
+        reply = MerchantReviewReply.objects.get(review=self.review)
+        self.assertEqual(reply.merchant, self.merchant)
+        self.assertEqual(self.client.post(web, {'content': 'Balasan dari web'}).status_code, 302)
+
+        for invalid in ('   ', 'x' * 2001, ['bukan teks']):
+            response = self.client.post(api, {'content': invalid}, format='json')
+            self.assertEqual(response.status_code, 400)
+            self.assertTrue(response.json()['content'])
+        reply.refresh_from_db()
+        self.assertEqual(reply.content, 'Balasan dari web')
+
+        updated = self.client.post(api, {'content': 'Balasan diperbarui.'}, format='json')
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()['merchant_reply']['content'], 'Balasan diperbarui.')
+        self.assertEqual(MerchantReviewReply.objects.get(review=self.review).pk, reply.pk)
+        self.client.logout()
+        detail = self.client.get(reverse('api:verified-review-detail', args=[self.review.pk]))
+        self.assertEqual(detail.json()['merchant_reply']['content'], 'Balasan diperbarui.')
+        self.assertFalse(detail.json()['can_reply'])
+        self.assertContains(
+            self.client.get(reverse('community:review_detail', args=[self.review.pk])),
+            'Balasan diperbarui.',
+        )
+
+    def test_reply_api_rejects_guest_customer_other_merchant_and_invalid_reviews(self):
+        path = reverse('api:verified-review-reply', args=[self.review.pk])
+        data = {'content': 'Balasan'}
+        other_merchant = get_user_model().objects.create_user(username='unrelated-reply-merchant')
+        UserProfile.objects.create(user=other_merchant, role=UserProfile.Role.MERCHANT)
+        for viewer in (None, self.customer, other_merchant):
+            if viewer is not None:
+                self.client.force_login(viewer)
+            self.assertEqual(self.client.post(path, data, format='json').status_code, 403)
+
+        self.client.force_login(self.merchant)
+        self.assertEqual(self.client.get(path).status_code, 405)
+        invalid = reverse('api:verified-review-reply', args=[self.unverified_review.pk])
+        self.assertEqual(self.client.post(invalid, data, format='json').status_code, 403)
+        food_hack = reverse('api:verified-review-reply', args=[self.hack.pk])
+        self.assertEqual(self.client.post(food_hack, data, format='json').status_code, 404)
+        Order.objects.filter(pk=self.orders[0].pk).update(status=Order.Status.PENDING, completed_at=None)
+        self.assertEqual(self.client.post(path, data, format='json').status_code, 403)
+        self.assertFalse(MerchantReviewReply.objects.exists())
 
     def test_verified_review_detail_rejects_unverified_orders_and_other_posts(self):
         no_order = CommunityPost.objects.create(

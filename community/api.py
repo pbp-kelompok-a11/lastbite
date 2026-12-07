@@ -16,7 +16,10 @@ from accounts.permissions import is_customer
 from order.models import Order
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
-from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, save_review_for_completed_order
+from .forms import (
+    CommunityCommentForm, FoodHackForm, ReviewForm, save_merchant_review_reply,
+    save_review_for_completed_order,
+)
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
@@ -210,6 +213,24 @@ class VerifiedReviewDetail(APIView):
         post = _verified_reviews().select_related('merchant_reply').filter(pk=pk).first()
         if post is None:
             raise VerifiedReviewNotFound()
+        serializer = VerifiedReviewDetailSerializer(post, context={'request': request})
+        return Response(serializer.data)
+
+
+@method_decorator(never_cache, name='dispatch')
+class VerifiedReviewReply(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        data = request.data
+        if not isinstance(data, Mapping) or not isinstance(data.get('content', ''), str):
+            raise ValidationError({'content': ['Balasan harus berupa teks.']})
+        try:
+            post, form = save_merchant_review_reply(pk, request.user, data)
+        except Http404 as error:
+            raise VerifiedReviewNotFound() from error
+        if form.errors:
+            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
         serializer = VerifiedReviewDetailSerializer(post, context={'request': request})
         return Response(serializer.data)
 

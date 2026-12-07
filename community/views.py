@@ -3,7 +3,6 @@ from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -14,7 +13,8 @@ from django.views.decorators.cache import never_cache
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import (
-    CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm, save_review_for_completed_order,
+    CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm, save_merchant_review_reply,
+    save_review_for_completed_order,
 )
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
@@ -464,20 +464,9 @@ def review_detail(request, pk):
 @login_required
 @require_POST
 def reply_review(request, pk):
-    # Perbarui balasan jika sudah ada.
-    with transaction.atomic():
-        post = get_object_or_404(
-            CommunityPost.objects.select_for_update(), pk=pk, post_type=CommunityPost.PostType.REVIEW,
-        )
-        if not can_reply_to_review(request.user, post):
-            raise PermissionDenied('Hanya Merchant pemilik pesanan yang dapat membalas Review ini.')
-        reply = MerchantReviewReply.objects.filter(review=post).first()
-        form = ReviewReplyForm(request.POST, instance=reply or MerchantReviewReply(
-            review=post, merchant=request.user,
-        ))
-        if not form.is_valid():
-            return render_review_detail(request, post, reply_form=form, status=400)
-        form.save()
+    post, form = save_merchant_review_reply(pk, request.user, request.POST)
+    if form.errors:
+        return render_review_detail(request, post, reply_form=form, status=400)
     url = reverse('community:review_detail', args=[post.pk])
     if request.POST.get('feed'):
         url += '?' + urlencode({'feed': request.POST['feed']})
