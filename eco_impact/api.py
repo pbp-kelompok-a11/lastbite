@@ -1,8 +1,8 @@
 from datetime import timedelta
 
 from django.utils import timezone
-from rest_framework import serializers
-from rest_framework.exceptions import PermissionDenied
+from rest_framework import serializers, status
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import is_customer
 
+from .forms import ImpactLogForm
 from .models import ImpactLog
 
 MONTH_NAMES_SHORT_ID = [
@@ -43,7 +44,7 @@ class ImpactLogSerializer(serializers.ModelSerializer):
         model = ImpactLog
         fields = (
             'id', 'food_name', 'quantity', 'original_price', 'discounted_price',
-            'source', 'source_display', 'notes', 'store_name',
+            'source', 'source_display', 'order_id','notes', 'store_name',
             'food_weight_kg', 'money_saved', 'carbon_prevented_kg',
             'formatted_date', 'created_at',
         )
@@ -176,3 +177,61 @@ class ImpactSummaryAPI(APIView):
                 'progress_pct': min(100, max(0, progress_pct)),
             },
         })
+
+    def _validate_and_save_log(data, instance=None):
+        form = ImpactLogForm(data, instance=instance)
+        if not form.is_valid():
+            raise ValidationError({field: list(errors) for field, errors in form.errors.items()})
+        cleaned = form.cleaned_data
+        if cleaned['quantity'] < 1:
+            raise ValidationError({'quantity': ['Jumlah porsi minimal 1.']})
+        if cleaned['original_price'] < 0 or cleaned['discounted_price'] < 0:
+            raise ValidationError({'original_price': ['Harga tidak boleh bernilai negatif.']})
+        return form
+
+
+class ImpactLogCreateAPI(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not is_customer(request.user):
+            raise PermissionDenied('Hanya Customer yang dapat mencatat log dampak.')
+        form = _validate_and_save_log(request.data)
+        log = form.save(commit=False)
+        log.user = request.user
+        log.source = 'manual'
+        log.save()
+        serializer = ImpactLogSerializer(log, context={'orders_map': {}})
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class ImpactLogEditAPI(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_customer(request.user):
+            raise PermissionDenied('Hanya Customer yang dapat mengubah log dampak.')
+        log = ImpactLog.objects.filter(pk=pk, user=request.user).first()
+        if log is None:
+            raise NotFound('Catatan dampak tidak ditemukan.')
+        if log.source == 'order':
+            raise PermissionDenied('Catatan otomatis dari pesanan tidak dapat diubah.')
+        form = _validate_and_save_log(request.data, instance=log)
+        log = form.save()
+        serializer = ImpactLogSerializer(log, context={'orders_map': {}})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class ImpactLogDeleteAPI(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_customer(request.user):
+            raise PermissionDenied('Hanya Customer yang dapat menghapus log dampak.')
+        log = ImpactLog.objects.filter(pk=pk, user=request.user).first()
+        if log is None:
+            raise NotFound('Catatan dampak tidak ditemukan.')
+        if log.source == 'order':
+            raise PermissionDenied('Catatan otomatis dari pesanan tidak dapat dihapus.')
+        log.delete()
+        return Response({'detail': 'Catatan berhasil dihapus.'}, status=status.HTTP_200_OK)
