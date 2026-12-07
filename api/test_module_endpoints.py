@@ -145,6 +145,50 @@ class ModuleEndpointTests(APITestCase):
             [post['id'] for post in feed['results']], [self.hack.pk, content_match.pk],
         )
 
+    def test_verified_review_detail_includes_web_reply_and_merchant_permissions(self):
+        path = reverse('api:verified-review-detail', args=[self.review.pk])
+        guest = self.client.get(path)
+        self.assertEqual(guest.status_code, 200)
+        self.assertEqual(guest.json()['id'], self.review.pk)
+        self.assertEqual(guest.json()['merchant_name'], self.store.name)
+        self.assertEqual(guest.json()['rating'], self.review.rating)
+        self.assertIsNone(guest.json()['merchant_reply'])
+        self.assertFalse(guest.json()['can_reply'])
+
+        self.client.force_login(self.merchant)
+        web_path = reverse('community:review_reply', args=[self.review.pk])
+        response = self.client.post(web_path, {'content': 'Terima kasih sudah mampir.'})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(self.client.get(path).json()['can_reply'])
+        self.assertEqual(self.client.post(path, {'content': 'Uji'}, format='json').status_code, 405)
+
+        other_merchant = get_user_model().objects.create_user(username='other-review-merchant')
+        UserProfile.objects.create(user=other_merchant, role=UserProfile.Role.MERCHANT)
+        for viewer in (self.customer, other_merchant, None):
+            self.client.logout()
+            if viewer is not None:
+                self.client.force_login(viewer)
+            data = self.client.get(path).json()
+            self.assertFalse(data['can_reply'])
+            self.assertEqual(data['merchant_reply']['content'], 'Terima kasih sudah mampir.')
+            self.assertTrue(data['merchant_reply']['created_at'])
+            self.assertNotIn('related_order', data)
+
+    def test_verified_review_detail_rejects_unverified_orders_and_other_posts(self):
+        no_order = CommunityPost.objects.create(
+            author=self.customer, title='Tanpa pesanan', post_type=CommunityPost.PostType.REVIEW,
+        )
+        for pk in (self.hack.pk, self.unverified_review.pk, no_order.pk, 999999):
+            response = self.client.get(reverse('api:verified-review-detail', args=[pk]))
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json()['code'], 'verified_review_not_found')
+
+        Order.objects.filter(pk=self.orders[0].pk).update(
+            status=Order.Status.PENDING, completed_at=None,
+        )
+        path = reverse('api:verified-review-detail', args=[self.review.pk])
+        self.assertEqual(self.client.get(path).status_code, 404)
+
     def test_community_can_sort_and_filter_verified_reviews_by_rating(self):
         review = self.unverified_review
         review.author = self.other_customer

@@ -16,8 +16,8 @@ from order.models import Order
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import CommunityCommentForm, FoodHackForm
-from .models import CommunityComment, CommunityPost
-from .permissions import can_manage_food_hack, can_use_food_hacks
+from .models import CommunityComment, CommunityPost, MerchantReviewReply
+from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
 
 
@@ -25,6 +25,13 @@ class FoodHackNotFound(NotFound):
     default_detail = {
         'code': 'food_hack_not_found',
         'detail': 'Food Hack tidak ditemukan.',
+    }
+
+
+class VerifiedReviewNotFound(NotFound):
+    default_detail = {
+        'code': 'verified_review_not_found',
+        'detail': 'Ulasan terverifikasi tidak ditemukan.',
     }
 
 
@@ -97,6 +104,23 @@ class VerifiedReviewSerializer(serializers.ModelSerializer):
         fields = ('id', 'title', 'content', 'author', 'merchant_name', 'rating', 'created_at')
 
 
+class MerchantReviewReplySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MerchantReviewReply
+        fields = ('content', 'created_at', 'updated_at')
+
+
+class VerifiedReviewDetailSerializer(VerifiedReviewSerializer):
+    merchant_reply = MerchantReviewReplySerializer(read_only=True, allow_null=True)
+    can_reply = serializers.SerializerMethodField()
+
+    class Meta(VerifiedReviewSerializer.Meta):
+        fields = VerifiedReviewSerializer.Meta.fields + ('merchant_reply', 'can_reply')
+
+    def get_can_reply(self, post):
+        return can_reply_to_review(self.context['request'].user, post)
+
+
 class FoodHackList(ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = FoodHackSerializer
@@ -117,10 +141,9 @@ class FoodHackList(ListAPIView):
         return Response({'id': post.pk}, status=status.HTTP_201_CREATED)
 
 
-class VerifiedReviewList(ListAPIView):
-    permission_classes = [AllowAny]
-    serializer_class = VerifiedReviewSerializer
-    queryset = (
+def _verified_reviews():
+    # Daftar dan detail memverifikasi pembelian dengan syarat yang sama.
+    return (
         CommunityPost.objects.filter(
             post_type=CommunityPost.PostType.REVIEW,
             related_order__status=Order.Status.COMPLETED,
@@ -129,6 +152,24 @@ class VerifiedReviewList(ListAPIView):
         .select_related('author', 'related_order__surprise_bag__merchant__merchant_store')
         .order_by('-created_at', '-pk')
     )
+
+
+class VerifiedReviewList(ListAPIView):
+    permission_classes = [AllowAny]
+    serializer_class = VerifiedReviewSerializer
+    queryset = _verified_reviews()
+
+
+@method_decorator(never_cache, name='dispatch')
+class VerifiedReviewDetail(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, pk):
+        post = _verified_reviews().select_related('merchant_reply').filter(pk=pk).first()
+        if post is None:
+            raise VerifiedReviewNotFound()
+        serializer = VerifiedReviewDetailSerializer(post, context={'request': request})
+        return Response(serializer.data)
 
 
 @method_decorator(never_cache, name='dispatch')

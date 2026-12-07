@@ -15,9 +15,9 @@ from django.views.decorators.cache import never_cache
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
 from .forms import CommunityCommentForm, FoodHackForm, ReviewForm, ReviewReplyForm
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
-from .permissions import can_manage_food_hack, can_use_food_hacks
+from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
-from accounts.permissions import is_customer, is_merchant
+from accounts.permissions import is_customer
 from order.models import Order
 
 
@@ -444,14 +444,6 @@ def create_review(request):
         'form': form,
         'has_eligible_orders': form.fields['related_order'].queryset.exists(),
     })
-
-
-def can_reply_to_review(user, post):
-    return (
-        is_merchant(user)
-        and post.is_verified_purchase
-        and post.related_order.surprise_bag.merchant_id == user.pk
-    )
 
 
 def render_review_detail(request, post, reply_form=None, status=200):
