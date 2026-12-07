@@ -1,10 +1,12 @@
 import uuid
-from datetime import time
+from datetime import time, timedelta
 
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import UserProfile
 from community.models import CommunityComment, CommunityPost, MerchantReviewReply
@@ -110,6 +112,59 @@ class ModuleEndpointTests(APITestCase):
         response = self.client.get('/api/community/feed/', params)
         self.assertEqual(response.status_code, 200)
         return response.json()
+
+    @override_settings(
+        CORS_ALLOWED_ORIGINS=['https://flutter.example.test'],
+        CORS_ALLOWED_ORIGIN_REGEXES=[],
+    )
+    def test_community_writes_use_json_and_leave_web_csrf_protected(self):
+        client = APIClient(enforce_csrf_checks=True)
+        client.force_login(self.customer)
+        comment = CommunityComment.objects.create(post=self.hack, author=self.customer, content='Induk')
+        food_hack = [self.hack.pk]
+        comment_path = [self.hack.pk, comment.pk]
+        for name, args in (
+            ('food-hacks', []),
+            ('food-hack-edit', food_hack),
+            ('food-hack-delete', food_hack),
+            ('food-hack-upvote', food_hack),
+            ('food-hack-comments', food_hack),
+            ('food-hack-comment-edit', comment_path),
+            ('food-hack-comment-delete', comment_path),
+            ('food-hack-comment-like', comment_path),
+            ('verified-reviews', []),
+            ('verified-review-reply', [self.review.pk]),
+        ):
+            with self.subTest(name=name):
+                path = reverse(f'api:{name}', args=args)
+                self.assertEqual(client.post(path, {}, format='multipart').status_code, 415)
+
+        path = reverse('api:food-hack-upvote', args=food_hack)
+        for origin, allowed in (('https://flutter.example.test', True), ('https://other.example.test', False)):
+            preflight = client.options(
+                path, HTTP_ORIGIN=origin, HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST',
+                HTTP_ACCESS_CONTROL_REQUEST_HEADERS='content-type',
+            )
+            self.assertEqual(preflight.headers.get('Access-Control-Allow-Origin'), origin if allowed else None)
+
+        web = reverse('community:post_upvote', args=food_hack)
+        self.assertEqual(client.post(web).status_code, 403)
+        self.assertFalse(self.hack.upvotes.filter(pk=self.customer.pk).exists())
+        response = client.post(path, {}, format='json', HTTP_ORIGIN='https://flutter.example.test')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['has_upvoted'])
+
+    def test_expired_community_session_rejects_writes_and_keeps_public_feed(self):
+        self.client.force_login(self.customer)
+        session_key = self.client.session.session_key
+        Session.objects.filter(session_key=session_key).update(expire_date=timezone.now() - timedelta(seconds=1))
+        private_feed = self.client.get(reverse('api:community-feed'), {'mine': '1'})
+        self.assertEqual(private_feed.status_code, 403)
+        self.assertEqual(self.client.get(reverse('api:reviewable-orders')).status_code, 403)
+        upvote_path = reverse('api:food-hack-upvote', args=[self.hack.pk])
+        self.assertEqual(self.client.post(upvote_path, {}, format='json').status_code, 403)
+        self.assertFalse(self.hack.upvotes.filter(pk=self.customer.pk).exists())
+        self.assertEqual(self.client.get(reverse('api:community-feed')).status_code, 200)
 
     def test_community_feed_paginates_both_post_types_with_stable_order(self):
         CommunityPost.objects.bulk_create([
