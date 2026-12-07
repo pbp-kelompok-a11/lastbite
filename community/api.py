@@ -6,8 +6,9 @@ from django.http import Http404
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import serializers, status
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, UnsupportedMediaType, ValidationError
 from rest_framework.generics import ListAPIView
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -23,6 +24,17 @@ from .forms import (
 from .models import CommunityComment, CommunityPost, MerchantReviewReply
 from .permissions import can_manage_food_hack, can_reply_to_review, can_use_food_hacks
 from .reactions import get_comments_with_likes, toggle_food_hack_comment_like, toggle_food_hack_upvote
+
+
+class CommunityJsonWrites:
+    parser_classes = [JSONParser]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        media_type = request.content_type.split(';', 1)[0].strip().lower()
+        if request.method == 'POST' and media_type != 'application/json':
+            # Aksi tanpa payload juga wajib JSON agar browser lintas origin memakai preflight.
+            raise UnsupportedMediaType(request.content_type)
 
 
 class FoodHackNotFound(NotFound):
@@ -125,7 +137,7 @@ class VerifiedReviewDetailSerializer(VerifiedReviewSerializer):
         return can_reply_to_review(self.context['request'].user, post)
 
 
-class FoodHackList(ListAPIView):
+class FoodHackList(CommunityJsonWrites, ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = FoodHackSerializer
     queryset = (
@@ -158,7 +170,7 @@ def _verified_reviews():
     )
 
 
-class VerifiedReviewList(ListAPIView):
+class VerifiedReviewList(CommunityJsonWrites, ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = VerifiedReviewSerializer
     queryset = _verified_reviews()
@@ -218,7 +230,7 @@ class VerifiedReviewDetail(APIView):
 
 
 @method_decorator(never_cache, name='dispatch')
-class VerifiedReviewReply(APIView):
+class VerifiedReviewReply(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
@@ -277,7 +289,7 @@ class FoodHackDetail(APIView):
         return Response(FoodHackDetailSerializer(post, context={'request': request}).data)
 
 
-class FoodHackEdit(APIView):
+class FoodHackEdit(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     @transaction.atomic
@@ -287,7 +299,7 @@ class FoodHackEdit(APIView):
         return Response({'id': pk})
 
 
-class FoodHackDelete(APIView):
+class FoodHackDelete(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     @transaction.atomic
@@ -298,7 +310,7 @@ class FoodHackDelete(APIView):
         return Response({'id': pk})
 
 
-class FoodHackUpvote(APIView):
+class FoodHackUpvote(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
@@ -368,7 +380,7 @@ class FoodHackCommentSerializer(serializers.ModelSerializer):
 
 
 @method_decorator(never_cache, name='dispatch')
-class FoodHackComments(APIView):
+class FoodHackComments(CommunityJsonWrites, APIView):
     permission_classes = [AllowAny]
 
     def get(self, request, pk):
@@ -409,7 +421,7 @@ class FoodHackComments(APIView):
         )
 
 
-class FoodHackCommentEdit(APIView):
+class FoodHackCommentEdit(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     @transaction.atomic
@@ -420,7 +432,7 @@ class FoodHackCommentEdit(APIView):
         return Response({'id': comment_pk, 'comment_count': post.comments.count()})
 
 
-class FoodHackCommentDelete(APIView):
+class FoodHackCommentDelete(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     @transaction.atomic
@@ -431,7 +443,7 @@ class FoodHackCommentDelete(APIView):
         return Response({'id': comment_pk, 'comment_count': post.comments.count()})
 
 
-class FoodHackCommentLike(APIView):
+class FoodHackCommentLike(CommunityJsonWrites, APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk, comment_pk):
