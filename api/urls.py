@@ -7,7 +7,10 @@ from community.api import (
     FoodHackDelete, FoodHackDetail, FoodHackEdit, FoodHackList,
     FoodHackUpvote, ReviewableOrders, VerifiedReviewDetail, VerifiedReviewList, VerifiedReviewReply,
 )
-from eco_impact.api import ImpactLogList
+from eco_impact.api import (
+    ImpactLogCreateAPI, ImpactLogDeleteAPI, ImpactLogEditAPI,
+    ImpactLogList, ImpactSummaryAPI,
+)
 from merchant_store.api import MerchantStoreList
 from order.api import OrderAction, OrderList, OrderPickupCode
 
@@ -45,4 +48,8 @@ urlpatterns = [
     path("community/reviews/<int:pk>/", VerifiedReviewDetail.as_view(), name="verified-review-detail"),
     path("community/reviews/<int:pk>/reply/", VerifiedReviewReply.as_view(), name="verified-review-reply"),
     path("eco-impact/logs/", ImpactLogList.as_view(), name="impact-logs"),
+    path("eco-impact/summary/", ImpactSummaryAPI.as_view(), name="impact-summary"),
+    path("eco-impact/logs/create/", ImpactLogCreateAPI.as_view(), name="impact-log-create"),
+    path("eco-impact/logs/<uuid:pk>/edit/", ImpactLogEditAPI.as_view(), name="impact-log-edit"),
+    path("eco-impact/logs/<uuid:pk>/delete/", ImpactLogDeleteAPI.as_view(), name="impact-log-delete"),
 ]
