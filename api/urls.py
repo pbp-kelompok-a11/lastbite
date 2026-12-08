@@ -10,7 +10,6 @@ from community.api import (
 from eco_impact.api import ImpactLogList
 from merchant_store.api import MerchantStoreList
 from order.api import OrderAction, OrderList, OrderPickupCode
-from surprise_bag.api import SurpriseBagList
 
 from .views import LoginView, LogoutView, MeView, RegisterView, api_root
 
@@ -22,7 +21,7 @@ urlpatterns = [
     path("auth/register/", RegisterView.as_view(), name="register"),
     path("auth/logout/", LogoutView.as_view(), name="logout"),
     path("auth/me/", MeView.as_view(), name="me"),
-    path("surprise-bags/", SurpriseBagList.as_view(), name="surprise-bags"),
+    path("surprise-bags/", include("surprise_bag.api_urls")),
     path("orders/", OrderList.as_view(), name="orders"),
     path("orders/<uuid:pk>/pickup-code/", OrderPickupCode.as_view(), name="order-pickup-code"),
     path("orders/<uuid:pk>/<str:action>/", OrderAction.as_view(), name="order-action"),
