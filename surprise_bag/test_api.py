@@ -81,6 +81,14 @@ class SurpriseBagApiTests(APITestCase):
         self.assertNotIn(str(self.sold_out.pk), ids)
         self.assertNotIn(str(self.inactive.pk), ids)
 
+    def test_list_keeps_legacy_fields_for_home_and_order(self):
+        # Beranda dan halaman Reservasi (modul Order) di Flutter membaca merchant_name & image_src.
+        bag = next(b for b in self.client.get(API).json() if b['id'] == str(self.bag.pk))
+        self.assertEqual(bag['merchant_name'], 'Roti Senja')
+        self.assertEqual(bag['store_name'], 'Roti Senja')
+        self.assertEqual(bag['image_src'], '')
+        self.assertEqual(bag['pickup_start'], '18:00')
+        
     # Catatan: migrasi seed ikut mengisi database tes, jadi tes membandingkan isi, bukan jumlah.
     def test_list_filters_by_category_search_and_price(self):
         meals = self.client.get(API, {'category': 'meal'}).json()

@@ -183,6 +183,8 @@ class SurpriseBagSerializer(serializers.ModelSerializer):
     is_available = serializers.BooleanField(read_only=True)
     is_wishlisted = serializers.SerializerMethodField()
     distance_km = serializers.SerializerMethodField()
+    merchant_name = serializers.CharField(read_only=True)
+    image_src = serializers.CharField(read_only=True)
 
     class Meta:
         model = SurpriseBag
@@ -191,6 +193,7 @@ class SurpriseBagSerializer(serializers.ModelSerializer):
             'original_price', 'discounted_price', 'discount_percent', 'stock',
             'pickup_start', 'pickup_end', 'image_url', 'store_name', 'store_id',
             'is_active', 'is_available', 'is_wishlisted', 'distance_km',
+            'merchant_name', 'image_src',
         )
 
     def get_image_url(self, bag):
