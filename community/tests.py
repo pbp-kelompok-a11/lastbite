@@ -992,6 +992,25 @@ class CommunityCommentTests(TestCase):
             args.append(comment.pk)
         return reverse('community:comment_' + action, args=args)
 
+    def test_api_distinguishes_food_hack_author_and_merchant_role(self):
+        post = CommunityPost.objects.create(author=self.merchant, title='Tips toko', content='Isi.')
+        parent = CommunityComment.objects.create(post=post, author=self.customer, content='Pertanyaan.')
+        reply = CommunityComment.objects.create(
+            post=post, parent=parent, author=self.merchant, content='Jawaban.',
+        )
+        detail = self.client.get(reverse('api:food-hack-detail', args=[post.pk]))
+        self.assertTrue(detail.json()['author_is_merchant'])
+
+        feed = self.client.get(reverse('api:community-feed')).json()['results']
+        self.assertTrue(next(item for item in feed if item['id'] == post.pk)['author_is_merchant'])
+        self.assertFalse(next(item for item in feed if item['id'] == self.post.pk)['author_is_merchant'])
+
+        results = self.client.get(reverse('api:food-hack-comments', args=[post.pk])).json()['results']
+        self.assertEqual(
+            [(item['id'], item['author_is_merchant'], item['is_post_author']) for item in results],
+            [(parent.pk, False, False), (reply.pk, True, True)],
+        )
+
     def test_customer_and_merchant_can_comment_with_server_assigned_parent_and_author(self):
         for user in (self.customer, self.merchant):
             with self.subTest(user=user.username):
