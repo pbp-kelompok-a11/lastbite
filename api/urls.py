@@ -7,10 +7,12 @@ from community.api import (
     FoodHackDelete, FoodHackDetail, FoodHackEdit, FoodHackList,
     FoodHackUpvote, ReviewableOrders, VerifiedReviewDetail, VerifiedReviewList, VerifiedReviewReply,
 )
-from eco_impact.api import ImpactLogList
+from eco_impact.api import (
+    ImpactLogCreateAPI, ImpactLogDeleteAPI, ImpactLogEditAPI,
+    ImpactLogList, ImpactSummaryAPI,
+)
 from merchant_store.api import MerchantStoreList
 from order.api import OrderAction, OrderList, OrderPickupCode
-from surprise_bag.api import SurpriseBagList
 
 from .views import LoginView, LogoutView, MeView, RegisterView, api_root
 
@@ -22,7 +24,7 @@ urlpatterns = [
     path("auth/register/", RegisterView.as_view(), name="register"),
     path("auth/logout/", LogoutView.as_view(), name="logout"),
     path("auth/me/", MeView.as_view(), name="me"),
-    path("surprise-bags/", SurpriseBagList.as_view(), name="surprise-bags"),
+    path("surprise-bags/", include("surprise_bag.api_urls")),
     path("orders/", OrderList.as_view(), name="orders"),
     path("orders/<uuid:pk>/pickup-code/", OrderPickupCode.as_view(), name="order-pickup-code"),
     path("orders/<uuid:pk>/<str:action>/", OrderAction.as_view(), name="order-action"),
@@ -46,4 +48,8 @@ urlpatterns = [
     path("community/reviews/<int:pk>/", VerifiedReviewDetail.as_view(), name="verified-review-detail"),
     path("community/reviews/<int:pk>/reply/", VerifiedReviewReply.as_view(), name="verified-review-reply"),
     path("eco-impact/logs/", ImpactLogList.as_view(), name="impact-logs"),
+    path("eco-impact/summary/", ImpactSummaryAPI.as_view(), name="impact-summary"),
+    path("eco-impact/logs/create/", ImpactLogCreateAPI.as_view(), name="impact-log-create"),
+    path("eco-impact/logs/<uuid:pk>/edit/", ImpactLogEditAPI.as_view(), name="impact-log-edit"),
+    path("eco-impact/logs/<uuid:pk>/delete/", ImpactLogDeleteAPI.as_view(), name="impact-log-delete"),
 ]

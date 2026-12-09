@@ -121,17 +121,23 @@ class VerifiedReviewSerializer(serializers.ModelSerializer):
 
 
 class MerchantReviewReplySerializer(serializers.ModelSerializer):
+    author = serializers.CharField(source='merchant.get_username', read_only=True)
+
     class Meta:
         model = MerchantReviewReply
-        fields = ('content', 'created_at', 'updated_at')
+        fields = ('content', 'author', 'created_at', 'updated_at')
 
 
 class VerifiedReviewDetailSerializer(VerifiedReviewSerializer):
+    food_name = serializers.CharField(source='related_order.food_name', read_only=True)
+    pickup_date = serializers.DateField(source='related_order.pickup_date', read_only=True)
     merchant_reply = MerchantReviewReplySerializer(read_only=True, allow_null=True)
     can_reply = serializers.SerializerMethodField()
 
     class Meta(VerifiedReviewSerializer.Meta):
-        fields = VerifiedReviewSerializer.Meta.fields + ('merchant_reply', 'can_reply')
+        fields = VerifiedReviewSerializer.Meta.fields + (
+            'food_name', 'pickup_date', 'merchant_reply', 'can_reply',
+        )
 
     def get_can_reply(self, post):
         return can_reply_to_review(self.context['request'].user, post)
