@@ -11,6 +11,7 @@ from eco_impact.api import ImpactLogList
 from merchant_store.api import MerchantStoreList
 from order.api import OrderAction, OrderList, OrderPickupCode
 
+from .account_views import PasswordResetConfirmView, PasswordResetRequestView, ProfileView
 from .views import LoginView, LogoutView, MeView, RegisterView, api_root
 
 app_name = "api"
@@ -21,6 +22,9 @@ urlpatterns = [
     path("auth/register/", RegisterView.as_view(), name="register"),
     path("auth/logout/", LogoutView.as_view(), name="logout"),
     path("auth/me/", MeView.as_view(), name="me"),
+    path("auth/profile/", ProfileView.as_view(), name="profile"),
+    path("auth/password/reset/", PasswordResetRequestView.as_view(), name="password-reset"),
+    path("auth/password/reset/confirm/", PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
     path("surprise-bags/", include("surprise_bag.api_urls")),
     path("orders/", OrderList.as_view(), name="orders"),
     path("orders/<uuid:pk>/pickup-code/", OrderPickupCode.as_view(), name="order-pickup-code"),
