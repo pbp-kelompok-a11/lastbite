@@ -13,7 +13,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import is_customer
+from accounts.permissions import is_customer, is_merchant
 from order.models import Order
 
 from .feed import get_feed_page, get_food_hacks_with_counts, read_feed_filters
@@ -84,11 +84,15 @@ def _locked_owned_food_hack(user, pk):
 
 class FoodHackSerializer(serializers.ModelSerializer):
     author = serializers.CharField(source='author.get_username', read_only=True)
+    author_is_merchant = serializers.SerializerMethodField()
     upvote_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = CommunityPost
-        fields = ('id', 'title', 'content', 'author', 'upvote_count', 'created_at')
+        fields = ('id', 'title', 'content', 'author', 'author_is_merchant', 'upvote_count', 'created_at')
+
+    def get_author_is_merchant(self, post):
+        return is_merchant(post.author)
 
 
 class FoodHackDetailSerializer(FoodHackSerializer):
@@ -148,7 +152,7 @@ class FoodHackList(CommunityJsonWrites, ListAPIView):
     serializer_class = FoodHackSerializer
     queryset = (
         CommunityPost.objects.filter(post_type=CommunityPost.PostType.FOOD_HACK)
-        .select_related('author')
+        .select_related('author__profile')
         .annotate(upvote_count=Count('upvotes'))
         .order_by('-created_at', '-pk')
     )
@@ -366,6 +370,8 @@ def _locked_owned_comment(user, post, comment_pk):
 
 class FoodHackCommentSerializer(serializers.ModelSerializer):
     author = serializers.CharField(source='author.get_username', read_only=True)
+    author_is_merchant = serializers.SerializerMethodField()
+    is_post_author = serializers.SerializerMethodField()
     parent_id = serializers.IntegerField(read_only=True)
     parent_author = serializers.CharField(
         source='parent.author.get_username', allow_null=True, read_only=True,
@@ -377,12 +383,19 @@ class FoodHackCommentSerializer(serializers.ModelSerializer):
     class Meta:
         model = CommunityComment
         fields = (
-            'id', 'author', 'content', 'created_at', 'parent_id', 'parent_author',
+            'id', 'author', 'author_is_merchant', 'is_post_author',
+            'content', 'created_at', 'parent_id', 'parent_author',
             'can_edit', 'like_count', 'has_liked',
         )
 
     def get_can_edit(self, comment):
         return self.context['can_comment'] and self.context['user_id'] == comment.author_id
+
+    def get_author_is_merchant(self, comment):
+        return is_merchant(comment.author)
+
+    def get_is_post_author(self, comment):
+        return comment.author_id == self.context['post_author_id']
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -393,13 +406,17 @@ class FoodHackComments(CommunityJsonWrites, APIView):
         post = _get_food_hack_for_comments(pk)
         comments = (
             get_comments_with_likes(post, request.user)
-            .select_related('author', 'parent__author')
+            .select_related('author__profile', 'parent__author')
             .order_by('created_at', 'pk')
         )
         can_comment = can_use_food_hacks(request.user)
         serializer = FoodHackCommentSerializer(
             comments, many=True,
-            context={'can_comment': can_comment, 'user_id': request.user.pk},
+            context={
+                'can_comment': can_comment,
+                'user_id': request.user.pk,
+                'post_author_id': post.author_id,
+            },
         )
         return Response({'results': serializer.data, 'can_comment': can_comment})
 
